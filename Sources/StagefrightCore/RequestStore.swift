@@ -1,0 +1,665 @@
+import Foundation
+import Synchronization
+
+public enum RequestStoreChange: Equatable, Sendable {
+    case submitted(UUID)
+    case stateChanged(UUID)
+    case recoveredExecutions
+    case scoresChanged
+    case bindingsChanged
+}
+
+public final class RequestStore: Sendable {
+    private let database: Mutex<SQLiteDatabase>
+    private let clock: @Sendable () -> Date
+    private let onChange: @Sendable (RequestStoreChange) -> Void
+
+    public init(
+        databaseURL: URL,
+        clock: @escaping @Sendable () -> Date = { Date() },
+        onChange: @escaping @Sendable (RequestStoreChange) -> Void = { _ in }
+    ) throws {
+        let database = try SQLiteDatabase.open(url: databaseURL, migrate: Self.migrate)
+        self.database = Mutex(database)
+        self.clock = clock
+        self.onChange = onChange
+    }
+
+    @discardableResult
+    public func saveBinding(_ binding: BindingDefinition) throws -> BindingVersion {
+        try validate(binding)
+        let definition = try JSONEncoder().encode(binding)
+        let (version, changed) = try database.withLock { database in
+            try database.transaction {
+                if let current = try Self.activeBinding(binding.id, in: database), current.definition == binding {
+                    return (current, false)
+                }
+
+                let revision = try database.read(
+                    "SELECT COALESCE(MAX(revision), 0) + 1 FROM binding_versions WHERE id = ?",
+                    [.text(binding.id)]
+                ) { $0.integer(0) }.first ?? 1
+                try database.write(
+                    "INSERT INTO binding_versions (id, revision, definition) VALUES (?, ?, ?)",
+                    [.text(binding.id), .integer(Int64(revision)), .blob(definition)]
+                )
+                try database.write(
+                    """
+                    INSERT INTO active_bindings (id, revision) VALUES (?, ?)
+                    ON CONFLICT(id) DO UPDATE SET revision = excluded.revision
+                    """,
+                    [.text(binding.id), .integer(Int64(revision))]
+                )
+                return (BindingVersion(definition: binding, revision: revision), true)
+            }
+        }
+        if changed { onChange(.bindingsChanged) }
+        return version
+    }
+
+    public func binding(_ id: String) throws -> BindingVersion? {
+        try database.withLock { database in
+            try Self.activeBinding(id, in: database)
+        }
+    }
+
+    public func bindings() throws -> [BindingVersion] {
+        try database.withLock { database in
+            try database.read(Self.activeBindingsSQL + " ORDER BY active_bindings.id", [], Self.decodeBinding)
+        }
+    }
+
+    @discardableResult
+    public func removeBinding(_ id: String) throws -> Bool {
+        let removed = try database.withLock {
+            try $0.write("DELETE FROM active_bindings WHERE id = ?", [.text(id)]) == 1
+        }
+        if removed { onChange(.bindingsChanged) }
+        return removed
+    }
+
+    public func existingSubmission(_ request: SubmitRequest) throws -> RequestResult? {
+        try validate(request)
+        let digest = RequestReceipt.digest(request.receipt)
+        return try database.withLock { try Self.existingSubmission(request, digest: digest, in: $0) }
+    }
+
+    public func submit(
+        _ request: SubmitRequest,
+        workingDirectoryIdentity: WorkingDirectoryIdentity,
+        effectiveDirectory: String? = nil
+    ) throws -> RequestResult {
+        try validate(request)
+        let digest = RequestReceipt.digest(request.receipt)
+        let submittedAt = clock()
+        let (result, inserted) = try database.withLock { database in
+            try database.transaction {
+                if let existing = try Self.existingSubmission(request, digest: digest, in: database) {
+                    return (existing, false)
+                }
+                guard let binding = try Self.activeBinding(request.binding, in: database) else {
+                    throw RequestStoreError.unknownBinding
+                }
+                let id = UUID()
+                let submission = try JSONEncoder().encode(
+                    StoredSubmission(request, identity: workingDirectoryIdentity, effectiveDirectory: effectiveDirectory)
+                )
+                try database.write(
+                    """
+                    INSERT INTO requests (id, receipt_digest, binding, binding_revision, submission, submitted_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    [.text(id.uuidString), .blob(digest), .text(request.binding), .integer(Int64(binding.revision)),
+                     .blob(submission), .real(submittedAt.timeIntervalSince1970)]
+                )
+                if request.codexEnvironment != nil {
+                    try database.write("INSERT INTO codex_notices (request_id) VALUES (?)", [.text(id.uuidString)])
+                }
+                return (RequestResult(id: id, state: .pending, completion: nil), true)
+            }
+        }
+        if inserted { onChange(.submitted(result.id)) }
+        return result
+    }
+
+    public func result(receipt: String) throws -> RequestResult {
+        guard RequestReceipt.isValid(receipt) else { throw RequestStoreError.requestNotFound }
+        let digest = RequestReceipt.digest(receipt)
+        return try database.withLock { database in
+            guard let result = try database.read(
+                "SELECT id, state, completion FROM requests WHERE receipt_digest = ?",
+                [.blob(digest)],
+                Self.decodeResult
+            ).first else {
+                throw RequestStoreError.requestNotFound
+            }
+            return result
+        }
+    }
+
+    public func request(_ id: UUID) throws -> RequestRecord? {
+        try database.withLock { try Self.request(id, in: $0) }
+    }
+
+    public func queue() throws -> [RequestRecord] {
+        try database.withLock {
+            try $0.read(Self.recordSQL + " WHERE state = 'pending' ORDER BY position", [], Self.decodeRecord)
+        }
+    }
+
+    public func requests() throws -> [RequestRecord] {
+        try database.withLock { try $0.read(Self.recordSQL + " ORDER BY position", [], Self.decodeRecord) }
+    }
+
+    @discardableResult
+    public func approve(_ reviewed: RequestSnapshot) throws -> Bool {
+        let id = reviewed.id
+        let approved = try database.withLock { database in
+            try database.transaction {
+                guard let current = try Self.request(id, in: database), current.state == .pending else {
+                    return false
+                }
+                guard current.request == reviewed else { throw RequestStoreError.reviewChanged }
+                return try database.write(
+                    "UPDATE requests SET state = 'approved' WHERE id = ?",
+                    [.text(id.uuidString)]
+                ) == 1
+            }
+        }
+        if approved { onChange(.stateChanged(id)) }
+        return approved
+    }
+
+    @discardableResult
+    public func deny(_ id: UUID, reason: String? = nil) throws -> Bool {
+        if let reason, reason.utf8.count > StagefrightLimits.reasonBytes || reason.utf8.contains(0) {
+            throw RequestStoreError.invalidRequest("The denial reason exceeds the size limit or contains a NUL.")
+        }
+        let remark = reason.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let completion = try JSONEncoder().encode(RequestCompletion.denied(reason: remark))
+        let denied = try database.withLock {
+            try $0.write(
+                "UPDATE requests SET state = 'denied', completion = ? WHERE id = ? AND state = 'pending'",
+                [.blob(completion), .text(id.uuidString)]
+            ) == 1
+        }
+        if denied { onChange(.stateChanged(id)) }
+        return denied
+    }
+
+    public func claim(_ reviewed: RequestSnapshot) throws -> ExecutionClaim? {
+        let (claim, changed): (ExecutionClaim?, Bool) = try database.withLock { database in
+            try database.transaction {
+                let id = SQLiteValue.text(reviewed.id.uuidString)
+                guard let current = try Self.request(reviewed.id, in: database), current.state == .approved else {
+                    return (nil, false)
+                }
+                guard current.request == reviewed else {
+                    try database.write("UPDATE requests SET state = 'pending' WHERE id = ?", [id])
+                    return (nil, true)
+                }
+                let claimID = UUID()
+                try database.write(
+                    "UPDATE requests SET state = 'running', claim_id = ? WHERE id = ?",
+                    [.text(claimID.uuidString), id]
+                )
+                return (ExecutionClaim(request: reviewed, claimID: claimID), false)
+            }
+        }
+        if claim != nil || changed { onChange(.stateChanged(reviewed.id)) }
+        if changed { throw RequestStoreError.reviewChanged }
+        return claim
+    }
+
+    @discardableResult
+    public func finish(_ claim: ExecutionClaim, with result: ExecutionResult) throws -> Bool {
+        let state: RequestState = result.succeeded ? .succeeded : .failed
+        return try finish(claim, state: state, with: .execution(result.bounded))
+    }
+
+    @discardableResult
+    public func finishUnknown(_ claim: ExecutionClaim) throws -> Bool {
+        try finish(claim, state: .outcomeUnknown, with: .outcomeUnknown)
+    }
+
+    private func finish(_ claim: ExecutionClaim, state: RequestState, with outcome: RequestCompletion) throws -> Bool {
+        let completion = try JSONEncoder().encode(outcome)
+        let finished = try database.withLock {
+            try $0.write(
+                """
+                UPDATE requests SET state = ?, completion = ?, claim_id = NULL
+                WHERE id = ? AND state = 'running' AND claim_id = ?
+                """,
+                [.text(state.rawValue), .blob(completion), .text(claim.request.id.uuidString),
+                 .text(claim.claimID.uuidString)]
+            ) == 1
+        }
+        if finished { onChange(.stateChanged(claim.request.id)) }
+        return finished
+    }
+
+    @discardableResult
+    public func recoverInterruptedExecutions() throws -> Int {
+        let completion = try JSONEncoder().encode(RequestCompletion.outcomeUnknown)
+        let recovered = try database.withLock { database in
+            try database.transaction {
+                let unknown = try database.write(
+                    """
+                    UPDATE requests SET state = 'outcomeUnknown', completion = ?, claim_id = NULL
+                    WHERE state = 'running'
+                    """,
+                    [.blob(completion)]
+                )
+                let pending = try database.write("UPDATE requests SET state = 'pending' WHERE state = 'approved'")
+                return unknown + pending
+            }
+        }
+        if recovered > 0 { onChange(.recoveredExecutions) }
+        return recovered
+    }
+
+    public func claimNextCodexNotice() throws -> CodexNotice? {
+        try database.withLock { database in
+            try database.transaction {
+                let notices = try database.read(
+                    """
+                    SELECT requests.id, requests.state, requests.submission
+                    FROM codex_notices JOIN requests ON requests.id = codex_notices.request_id
+                    WHERE codex_notices.delivery = 'pending' AND requests.completion IS NOT NULL
+                    ORDER BY requests.position LIMIT 1
+                    """, []
+                ) { row in
+                    guard let state = row.text(1).flatMap(RequestState.init(rawValue:)), state.isTerminal,
+                          let data = row.blob(2) else { throw RequestStoreError.corruptStorage }
+                    let submission = try JSONDecoder().decode(StoredSubmission.self, from: data)
+                    guard let threadID = submission.codexThreadID, let environment = submission.codexEnvironment else {
+                        throw RequestStoreError.corruptStorage
+                    }
+                    return CodexNotice(
+                        requestID: try Self.decodeID(row), threadID: threadID, state: state, environment: environment
+                    )
+                }
+                guard let notice = notices.first else { return nil }
+                try database.write(
+                    "UPDATE codex_notices SET delivery = 'claimed' WHERE request_id = ?",
+                    [.text(notice.requestID.uuidString)]
+                )
+                return notice
+            }
+        }
+    }
+
+    @discardableResult
+    public func finishCodexNotice(_ notice: CodexNotice, attempt: CodexNoticeAttempt) throws -> Bool {
+        try database.withLock {
+            try $0.write(
+                "UPDATE codex_notices SET delivery = ? WHERE request_id = ? AND delivery = 'claimed'",
+                [.text(attempt.rawValue), .text(notice.requestID.uuidString)]
+            ) == 1
+        }
+    }
+
+    @discardableResult
+    public func recoverInterruptedCodexNotices() throws -> Int {
+        try database.withLock {
+            try $0.write("UPDATE codex_notices SET delivery = 'interrupted' WHERE delivery = 'claimed'")
+        }
+    }
+
+    public func codexNoticeDelivery(for id: UUID) throws -> CodexNoticeDelivery? {
+        try database.withLock {
+            try $0.read("SELECT delivery FROM codex_notices WHERE request_id = ?", [.text(id.uuidString)]) { row in
+                guard let delivery = row.text(0).flatMap(CodexNoticeDelivery.init(rawValue:)) else {
+                    throw RequestStoreError.corruptStorage
+                }
+                return delivery
+            }.first
+        }
+    }
+
+    public func beginScore(_ id: UUID, kind: ScoreKind = .secondOpinion, model: String? = nil) throws -> Int? {
+        try beginScores([id], kind: kind, model: model).first?.revision
+    }
+
+    public func beginScores(
+        _ ids: [UUID], kind: ScoreKind = .secondOpinion, model: String? = nil
+    ) throws -> [ScoreAttempt] {
+        guard !ids.isEmpty else { return [] }
+        let selected = Set(ids)
+        let score = kind.columnPrefix
+        let resetDenialSuggestion = kind == .secondOpinion ? ", score_denial_suggestion = NULL" : ""
+        let attempts = try database.withLock { database in
+            try database.transaction {
+                let pending = try database.read(
+                    "SELECT id FROM requests WHERE state = 'pending' ORDER BY position", [], Self.decodeID
+                )
+                return try pending.filter { selected.contains($0) }.map { id in
+                    guard let revision = try database.read(
+                        """
+                        UPDATE requests
+                        SET position = (SELECT MAX(position) + 1 FROM requests),
+                            \(score)_revision = \(score)_revision + 1,
+                            \(score)_completion = NULL, \(score)_model = ?\(resetDenialSuggestion)
+                        WHERE id = ? AND state = 'pending' RETURNING \(score)_revision
+                        """,
+                        [model.map(SQLiteValue.text) ?? .null, .text(id.uuidString)],
+                        { $0.integer(0) }
+                    ).first else { throw RequestStoreError.corruptStorage }
+                    return ScoreAttempt(requestID: id, revision: revision)
+                }
+            }
+        }
+        if !attempts.isEmpty { onChange(.scoresChanged) }
+        return attempts
+    }
+
+    @discardableResult
+    public func finishScore(
+        _ id: UUID, revision: Int, kind: ScoreKind = .secondOpinion, with outcome: ScoreCompletion
+    ) throws -> Bool {
+        guard revision > 0 else { return false }
+        let bounded = outcome.bounded
+        let completion = try JSONEncoder().encode(bounded)
+        let score = kind.columnPrefix
+        let denialUpdate: String
+        let denialValue: [SQLiteValue]
+        if kind == .secondOpinion, case .scored(let assessment) = bounded {
+            denialUpdate = ", score_denial_suggestion = ?"
+            denialValue = [assessment.recommendation == .deny
+                ? (assessment.denialReason.map(SQLiteValue.text) ?? .null) : .null]
+        } else {
+            denialUpdate = ""
+            denialValue = []
+        }
+        let finished = try database.withLock {
+            try $0.write(
+                """
+                UPDATE requests SET \(score)_completion = ?\(denialUpdate)
+                WHERE id = ? AND state = 'pending' AND \(score)_revision = ? AND \(score)_completion IS NULL
+                """,
+                [.blob(completion)] + denialValue + [.text(id.uuidString), .integer(Int64(revision))]
+            ) == 1
+        }
+        if finished { onChange(.scoresChanged) }
+        return finished
+    }
+
+    private static let activeBindingsSQL = """
+        SELECT active_bindings.revision, definition FROM active_bindings
+        JOIN binding_versions USING (id, revision)
+        """
+
+    private static func activeBinding(_ id: String, in database: SQLiteDatabase) throws -> BindingVersion? {
+        try database.read(activeBindingsSQL + " WHERE active_bindings.id = ?", [.text(id)], decodeBinding).first
+    }
+
+    private static let recordSQL = """
+        SELECT requests.id, state, completion, binding_revision, definition, submission,
+               submitted_at, score_revision, score_completion, score_model, score_denial_suggestion,
+               automatic_score_revision, automatic_score_completion, automatic_score_model
+        FROM requests JOIN binding_versions ON binding_versions.id = requests.binding
+            AND binding_versions.revision = requests.binding_revision
+        """
+
+    private static func request(_ id: UUID, in database: SQLiteDatabase) throws -> RequestRecord? {
+        try database.read(recordSQL + " WHERE requests.id = ?", [.text(id.uuidString)], decodeRecord).first
+    }
+
+    private static func existingSubmission(
+        _ request: SubmitRequest,
+        digest: Data,
+        in database: SQLiteDatabase
+    ) throws -> RequestResult? {
+        try database.read(
+            "SELECT id, state, completion, binding, submission FROM requests WHERE receipt_digest = ?",
+            [.blob(digest)]
+        ) { row in
+            guard let binding = row.text(3), let stored = row.blob(4) else {
+                throw RequestStoreError.corruptStorage
+            }
+            let submission = try JSONDecoder().decode(StoredSubmission.self, from: stored)
+            guard binding.utf8.elementsEqual(request.binding.utf8), submission.matches(request) else {
+                throw RequestStoreError.receiptConflict
+            }
+            return try decodeResult(row)
+        }.first
+    }
+
+    private static func decodeID(_ row: SQLiteRow) throws -> UUID {
+        guard let id = row.text(0).flatMap(UUID.init(uuidString:)) else {
+            throw RequestStoreError.corruptStorage
+        }
+        return id
+    }
+
+    private static func decodeResult(_ row: SQLiteRow) throws -> RequestResult {
+        guard let state = row.text(1).flatMap(RequestState.init(rawValue:)) else {
+            throw RequestStoreError.corruptStorage
+        }
+        let completion = try row.blob(2).map { try JSONDecoder().decode(RequestCompletion.self, from: $0) }
+        return RequestResult(id: try decodeID(row), state: state, completion: completion)
+    }
+
+    private static func decodeBinding(_ row: SQLiteRow) throws -> BindingVersion {
+        guard let definition = row.blob(1) else { throw RequestStoreError.corruptStorage }
+        return try decodeBinding((row.integer(0), definition))
+    }
+
+    private static func decodeBinding(_ row: (Int, Data)) throws -> BindingVersion {
+        do {
+            let definition = try JSONDecoder().decode(BindingDefinition.self, from: row.1)
+            try validate(definition)
+            return BindingVersion(definition: definition, revision: row.0)
+        } catch {
+            throw RequestStoreError.corruptStorage
+        }
+    }
+
+    private static func decodeRecord(_ row: SQLiteRow) throws -> RequestRecord {
+        let result = try decodeResult(row)
+        guard let definition = row.blob(4), let submission = row.blob(5) else {
+            throw RequestStoreError.corruptStorage
+        }
+        let binding = try decodeBinding((row.integer(3), definition))
+        let stored = try JSONDecoder().decode(StoredSubmission.self, from: submission)
+        let score = try row.blob(8).map { try JSONDecoder().decode(ScoreCompletion.self, from: $0) }
+        let automatic = try row.blob(12).map { try JSONDecoder().decode(ScoreCompletion.self, from: $0) }
+        let denialSuggestion: String?
+        if case .scored(let assessment) = score, assessment.recommendation == .deny {
+            denialSuggestion = row.text(10) ?? assessment.denialReason
+        } else {
+            denialSuggestion = nil
+        }
+        let snapshot = RequestSnapshot(
+            id: result.id, binding: binding, arguments: stored.arguments, directory: stored.directory,
+            effectiveDirectory: stored.effectiveDirectory,
+            reason: stored.reason, codexThreadID: stored.codexThreadID, workingDirectoryIdentity: stored.directoryIdentity,
+            submittedAt: Date(timeIntervalSince1970: row.real(6))
+        )
+        return RequestRecord(
+            request: snapshot,
+            state: result.state,
+            completion: result.completion,
+            score: ScoreState(revision: row.integer(7), completion: score, model: row.text(9),
+                              denialSuggestion: denialSuggestion),
+            automaticScore: ScoreState(revision: row.integer(11), completion: automatic, model: row.text(13),
+                                       denialSuggestion: nil)
+        )
+    }
+
+    private static func migrate(_ database: SQLiteDatabase) throws {
+        try database.transaction {
+            let version = try database.read("PRAGMA user_version") { $0.integer(0) }.first
+            switch version {
+            case 0:
+                try database.execute("""
+                    CREATE TABLE binding_versions (
+                        id TEXT NOT NULL,
+                        revision INTEGER NOT NULL CHECK (revision > 0),
+                        definition BLOB NOT NULL,
+                        PRIMARY KEY (id, revision)
+                    ) STRICT;
+                    CREATE TABLE active_bindings (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        revision INTEGER NOT NULL,
+                        FOREIGN KEY (id, revision) REFERENCES binding_versions (id, revision)
+                    ) STRICT;
+                    CREATE TABLE requests (
+                        position INTEGER PRIMARY KEY,
+                        id TEXT NOT NULL UNIQUE,
+                        receipt_digest BLOB NOT NULL UNIQUE CHECK (length(receipt_digest) = 32),
+                        binding TEXT NOT NULL,
+                        binding_revision INTEGER NOT NULL,
+                        submission BLOB NOT NULL,
+                        submitted_at REAL NOT NULL,
+                        state TEXT NOT NULL DEFAULT 'pending',
+                        completion BLOB,
+                        claim_id TEXT,
+                        score_revision INTEGER NOT NULL DEFAULT 0 CHECK (score_revision >= 0),
+                        score_completion BLOB,
+                        FOREIGN KEY (binding, binding_revision) REFERENCES binding_versions (id, revision),
+                        CHECK (state IN ('pending', 'approved', 'running', 'succeeded', 'failed', 'denied', 'outcomeUnknown')),
+                        CHECK ((state IN ('succeeded', 'failed', 'denied', 'outcomeUnknown')) = (completion IS NOT NULL)),
+                        CHECK ((state = 'running') = (claim_id IS NOT NULL)),
+                        CHECK (score_completion IS NULL OR score_revision > 0)
+                    ) STRICT;
+                    CREATE INDEX requests_queue ON requests(state, position);
+                    PRAGMA user_version=1;
+                    """)
+                try addScoringColumns(database)
+                try createCodexNotices(database)
+            case 1:
+                try addScoringColumns(database)
+                try createCodexNotices(database)
+            case 2:
+                try createCodexNotices(database)
+            case 3:
+                break
+            case .some(let version):
+                throw RequestStoreError.unsupportedSchema(version)
+            case nil:
+                throw RequestStoreError.corruptStorage
+            }
+        }
+    }
+
+    private static func addScoringColumns(_ database: SQLiteDatabase) throws {
+        try database.execute("""
+            ALTER TABLE requests ADD COLUMN score_model TEXT;
+            ALTER TABLE requests ADD COLUMN score_denial_suggestion TEXT;
+            ALTER TABLE requests ADD COLUMN automatic_score_revision INTEGER NOT NULL DEFAULT 0
+                CHECK (automatic_score_revision >= 0);
+            ALTER TABLE requests ADD COLUMN automatic_score_completion BLOB
+                CHECK (automatic_score_completion IS NULL OR automatic_score_revision > 0);
+            ALTER TABLE requests ADD COLUMN automatic_score_model TEXT;
+            PRAGMA user_version=2;
+            """)
+    }
+
+    private static func createCodexNotices(_ database: SQLiteDatabase) throws {
+        try database.execute("""
+            CREATE TABLE codex_notices (
+                request_id TEXT PRIMARY KEY NOT NULL REFERENCES requests(id),
+                delivery TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (delivery IN ('pending', 'claimed', 'queued', 'failed', 'interrupted'))
+            ) STRICT;
+            CREATE INDEX codex_notices_pending ON codex_notices(request_id) WHERE delivery = 'pending';
+            PRAGMA user_version=3;
+            """)
+    }
+}
+
+private extension ScoreKind {
+    var columnPrefix: String {
+        switch self {
+        case .automatic: "automatic_score"
+        case .secondOpinion: "score"
+        }
+    }
+}
+
+private struct StoredSubmission: Codable {
+    let arguments: [String]
+    let directory: String
+    let effectiveDirectory: String?
+    let reason: String
+    let codexThreadID: UUID?
+    let codexEnvironment: CodexRoutingEnvironment?
+    let directoryIdentity: WorkingDirectoryIdentity
+
+    init(_ request: SubmitRequest, identity: WorkingDirectoryIdentity, effectiveDirectory: String?) {
+        arguments = request.arguments
+        directory = request.directory
+        self.effectiveDirectory = effectiveDirectory
+        reason = request.reason
+        codexThreadID = request.codexThreadID
+        codexEnvironment = request.codexEnvironment
+        directoryIdentity = identity
+    }
+
+    func matches(_ request: SubmitRequest) -> Bool {
+        directory.utf8.elementsEqual(request.directory.utf8)
+            && reason.utf8.elementsEqual(request.reason.utf8)
+            && codexThreadID == request.codexThreadID
+            && codexEnvironment == request.codexEnvironment
+            && arguments.count == request.arguments.count
+            && zip(arguments, request.arguments).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+    }
+}
+
+private func validate(_ binding: BindingDefinition) throws {
+    guard validBindingID(binding.id) else {
+        throw RequestStoreError.invalidBinding("Use 1–64 ASCII letters, numbers, dots, dashes or underscores for the binding ID.")
+    }
+    guard absolutePath(binding.executable), RequestReceipt.isValid(binding.executableSHA256) else {
+        throw RequestStoreError.invalidBinding("Use an absolute executable path and its lowercase SHA-256 digest.")
+    }
+    guard validText(binding.credential.keychainAccount, limit: 256),
+          validEnvironmentVariable(binding.credential.environmentVariable) else {
+        throw RequestStoreError.invalidBinding("Use a nonempty Keychain account and a valid environment variable name.")
+    }
+}
+
+private func validate(_ request: SubmitRequest) throws {
+    guard RequestReceipt.isValid(request.receipt) else { throw RequestStoreError.invalidReceipt }
+    guard validBindingID(request.binding) else { throw RequestStoreError.invalidRequest("Invalid binding ID.") }
+    guard absolutePath(request.directory) else {
+        throw RequestStoreError.invalidRequest("The working directory must be an absolute path.")
+    }
+    guard validText(request.reason, limit: StagefrightLimits.reasonBytes) else {
+        throw RequestStoreError.invalidRequest("A nonempty reason within the size limit is required.")
+    }
+    if let context = request.codexEnvironment {
+        guard request.codexThreadID != nil, absolutePath(context.home), absolutePath(context.codexHome) else {
+            throw RequestStoreError.invalidRequest("Invalid Codex routing context.")
+        }
+    }
+    guard request.arguments.count <= StagefrightLimits.argumentCount,
+          request.arguments.allSatisfy({ !$0.utf8.contains(0) }),
+          request.arguments.map(\.utf8.count).reduce(0, +) <= StagefrightLimits.argumentBytes else {
+        throw RequestStoreError.invalidRequest("The arguments exceed the size limit or contain a NUL.")
+    }
+}
+
+private func asciiLetter(_ byte: UInt8) -> Bool {
+    (65...90).contains(byte) || (97...122).contains(byte)
+}
+
+private func validBindingID(_ id: String) -> Bool {
+    (1...64).contains(id.utf8.count) && id.utf8.allSatisfy {
+        asciiLetter($0) || (48...57).contains($0) || [45, 46, 95].contains($0)
+    }
+}
+
+private func validEnvironmentVariable(_ name: String) -> Bool {
+    guard let first = name.utf8.first, name.utf8.count <= 256, asciiLetter(first) || first == 95 else { return false }
+    return name.utf8.dropFirst().allSatisfy { asciiLetter($0) || (48...57).contains($0) || $0 == 95 }
+}
+
+private func validText(_ value: String, limit: Int) -> Bool {
+    value.utf8.count <= limit && !value.utf8.contains(0) && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+private func absolutePath(_ path: String) -> Bool {
+    path.utf8.first == 47 && path.utf8.count <= StagefrightLimits.directoryBytes && !path.utf8.contains(0)
+}

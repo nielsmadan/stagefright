@@ -1,0 +1,297 @@
+import Camlock
+import Foundation
+import Observation
+import StagefrightCore
+
+struct ScoringOptions: Codable, Equatable {
+    var automaticModel = ""
+    var secondOpinionModel = ""
+    var source: CredentialSource = .appKey
+
+    func model(for kind: ScoreKind) -> String {
+        kind == .automatic ? automaticModel : secondOpinionModel
+    }
+
+    func validated() throws -> Self {
+        let automatic = try Self.modelID(automaticModel)
+        let opinion = try Self.modelID(secondOpinionModel)
+        return Self(automaticModel: automatic, secondOpinionModel: opinion, source: source)
+    }
+
+    private static func modelID(_ input: String) throws -> String {
+        let model = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if model.isEmpty { return "" }
+        guard model.utf8.count <= 255, model.utf8.allSatisfy({ (33...126).contains($0) }),
+              let separator = model.firstIndex(of: "/"), separator != model.startIndex,
+              model.index(after: separator) != model.endIndex else {
+            throw ScoringConfigurationError.invalidModel
+        }
+        return model
+    }
+}
+
+@MainActor
+@Observable
+final class ScoringController {
+    private struct Job {
+        let request: RequestSnapshot
+        let revision: Int
+    }
+
+    private struct Running {
+        let job: Job
+        let task: Task<Void, Never>
+    }
+
+    private static let interrupted = "The assessment was interrupted. Manual review is still available."
+    private static let kinds: [ScoreKind] = [.automatic, .secondOpinion]
+
+    private let store: RequestStore
+    private let settingsURL: URL
+    private let credentials: any ScoringCredentials
+    private let environmentKey: String?
+    private let transport: (any HTTPTransport)?
+    private var storedKey: String?
+    @ObservationIgnored private var didLoadKey = false
+    @ObservationIgnored private var keyLoad: Task<Void, Never>?
+    @ObservationIgnored private var scorers: [ScoreKind: CamlockScoring] = [:]
+    @ObservationIgnored private var waiting: [ScoreKind: [Job]] = [:]
+    @ObservationIgnored private var running: [ScoreKind: [UUID: Running]] = [:]
+    @ObservationIgnored private var stopped = false
+
+    private(set) var options = ScoringOptions()
+    private(set) var error: String?
+    private(set) var credentialError: String?
+    private(set) var isAccessingKeychain = false
+    var hasStoredKey: Bool { storedKey != nil }
+    var hasEnvironmentKey: Bool { environmentKey != nil }
+    var hasSelectedKey: Bool { options.source == .appKey ? hasStoredKey : hasEnvironmentKey }
+    var offersSecondOpinion: Bool { !options.secondOpinionModel.isEmpty && hasSelectedKey }
+
+    init(
+        store: RequestStore, settingsURL: URL, credentials: any ScoringCredentials,
+        environmentKey: String? = nil, transport: (any HTTPTransport)? = nil
+    ) {
+        self.store = store
+        self.settingsURL = settingsURL
+        self.credentials = credentials
+        self.environmentKey = environmentKey.flatMap { try? OpenRouterKeychain.validate($0) }
+        self.transport = transport
+    }
+
+    func start() {
+        do {
+            let config = try Data(contentsOf: settingsURL)
+            options = try JSONDecoder().decode(ScoringOptions.self, from: config).validated()
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        } catch {
+            self.error = "Stagefright couldn’t read the saved scoring settings."
+        }
+        rebuildScorers(Self.kinds)
+        perform {
+            let records = try store.queue()
+            try recover(records, kind: .secondOpinion)
+            if scorers[.automatic] == nil {
+                try recover(records, kind: .automatic)
+            } else {
+                try startAutomatic(records)
+            }
+        }
+        loadKeyForScoringIfNeeded()
+    }
+
+    func update(_ draft: ScoringOptions) throws {
+        let next = try draft.validated()
+        try JSONEncoder().encode(next).write(to: settingsURL, options: .atomic)
+        let affected = Self.kinds.filter { next.source != options.source || next.model(for: $0) != options.model(for: $0) }
+        options = next
+        updateScoring(affected)
+        loadKeyForScoringIfNeeded()
+    }
+
+    func loadKeyIfNeeded() {
+        guard !didLoadKey, !isAccessingKeychain, !stopped else { return }
+        isAccessingKeychain = true
+        credentialError = nil
+        keyLoad = Task { [weak self, credentials] in
+            let result = await Task.detached(priority: .userInitiated) { Result { try credentials.load() } }.value
+            guard let self else { return }
+            defer {
+                self.isAccessingKeychain = false
+                self.keyLoad = nil
+            }
+            guard !self.stopped else { return }
+            switch result {
+            case .success(let key):
+                self.didLoadKey = true
+                self.storedKey = key
+                if key != nil, self.options.source == .appKey {
+                    self.updateScoring(Self.kinds, retryFailures: false)
+                }
+            case .failure(let error):
+                self.credentialError = error.localizedDescription
+            }
+        }
+    }
+
+    func saveKey(_ key: String) async throws {
+        let key = try OpenRouterKeychain.validate(key)
+        try await changeKey(to: key) { try $0.save(key) }
+    }
+
+    func removeKey() async throws {
+        try await changeKey(to: nil) { try $0.remove() }
+    }
+
+    private func changeKey(
+        to key: String?, _ change: @escaping @Sendable (any ScoringCredentials) throws -> Void
+    ) async throws {
+        await keyLoad?.value
+        guard !isAccessingKeychain else { throw ScoringConfigurationError.keychainBusy }
+        isAccessingKeychain = true
+        defer { isAccessingKeychain = false }
+        try await Task.detached(priority: .userInitiated) { [credentials] in try change(credentials) }.value
+        didLoadKey = true
+        storedKey = key
+        credentialError = nil
+        if options.source == .appKey { updateScoring(Self.kinds) }
+    }
+
+    func receive(_ change: RequestStoreChange) {
+        guard !stopped else { return }
+        switch change {
+        case .submitted(let id):
+            guard scorers[.automatic] != nil else { return }
+            perform {
+                if let record = try store.request(id), record.state == .pending {
+                    try startAutomatic([record])
+                }
+            }
+        case .stateChanged(let id):
+            for kind in Self.kinds {
+                waiting[kind]?.removeAll { $0.request.id == id }
+                running[kind]?.removeValue(forKey: id)?.task.cancel()
+                pump(kind)
+            }
+        case .recoveredExecutions, .scoresChanged, .bindingsChanged:
+            break
+        }
+    }
+
+    func requestSecondOpinion(_ id: UUID) {
+        guard !stopped, scorers[.secondOpinion] != nil else { return }
+        perform {
+            guard let record = try store.request(id), record.state == .pending, !record.score.isPending else { return }
+            try begin([record], kind: .secondOpinion)
+        }
+    }
+
+    func stop() {
+        stopped = true
+        waiting.removeAll()
+        for attempts in running.values {
+            for attempt in attempts.values { attempt.task.cancel() }
+        }
+        running.removeAll()
+    }
+
+    private func loadKeyForScoringIfNeeded() {
+        guard options.source == .appKey, Self.kinds.contains(where: { !options.model(for: $0).isEmpty }) else { return }
+        loadKeyIfNeeded()
+    }
+
+    private func updateScoring(_ affected: [ScoreKind], retryFailures: Bool = true) {
+        guard !stopped else { return }
+        error = nil
+        rebuildScorers(affected)
+        perform {
+            let records = try store.queue()
+            for kind in affected {
+                let attempts = running.removeValue(forKey: kind) ?? [:]
+                for attempt in attempts.values { attempt.task.cancel() }
+                waiting.removeValue(forKey: kind)
+                if kind == .automatic && scorers[kind] != nil {
+                    try startAutomatic(records, retryFailures: retryFailures)
+                } else {
+                    try recover(records, kind: kind)
+                }
+            }
+        }
+    }
+
+    private func rebuildScorers(_ affected: [ScoreKind]) {
+        let key = options.source == .appKey ? storedKey : environmentKey
+        for kind in affected {
+            let model = options.model(for: kind)
+            if let key, !model.isEmpty {
+                do {
+                    scorers[kind] = try CamlockScoring(model: model, kind: kind, source: options.source,
+                                                       key: key, transport: transport)
+                } catch {
+                    scorers[kind] = nil
+                    self.error = "Stagefright couldn’t configure \(model)."
+                }
+            } else {
+                scorers[kind] = nil
+            }
+        }
+    }
+
+    private func recover(_ records: [RequestRecord], kind: ScoreKind) throws {
+        for record in records {
+            let state = kind == .automatic ? record.automaticScore : record.score
+            if state.isPending {
+                try store.finishScore(record.id, revision: state.revision, kind: kind, with: .failed(message: Self.interrupted))
+            }
+        }
+    }
+
+    private func startAutomatic(_ records: [RequestRecord], retryFailures: Bool = false) throws {
+        let eligible = records.filter { record in
+            guard running[.automatic]?[record.id] == nil,
+                  waiting[.automatic]?.contains(where: { $0.request.id == record.id }) != true else { return false }
+            let state = record.automaticScore
+            if state.isPending || state.model != options.automaticModel { return true }
+            if case .failed(let reason) = state.completion {
+                return retryFailures || reason == Self.interrupted
+            }
+            return false
+        }
+        try begin(eligible, kind: .automatic)
+    }
+
+    private func begin(_ records: [RequestRecord], kind: ScoreKind) throws {
+        let snapshots = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.request) })
+        let attempts = try store.beginScores(records.map(\.id), kind: kind, model: options.model(for: kind))
+        waiting[kind, default: []].append(contentsOf: attempts.compactMap { attempt in
+            snapshots[attempt.requestID].map { Job(request: $0, revision: attempt.revision) }
+        })
+        pump(kind)
+    }
+
+    private func pump(_ kind: ScoreKind) {
+        guard let scorer = scorers[kind], !stopped else { return }
+        while (running[kind]?.count ?? 0) < 4, let job = waiting[kind]?.first {
+            waiting[kind]?.removeFirst()
+            let id = job.request.id
+            let task = Task { [weak self] in
+                let result = await scorer.score(job.request, kind: kind)
+                guard let self, !Task.isCancelled, self.running[kind]?[id]?.job.revision == job.revision else { return }
+                self.running[kind]?.removeValue(forKey: id)
+                self.perform {
+                    try self.store.finishScore(id, revision: job.revision, kind: kind, with: result)
+                }
+                self.pump(kind)
+            }
+            running[kind, default: [:]][id] = Running(job: job, task: task)
+        }
+    }
+
+    private func perform(_ work: () throws -> Void) {
+        do {
+            try work()
+        } catch {
+            self.error = "Stagefright couldn’t update request assessments. Manual review is still available."
+        }
+    }
+}

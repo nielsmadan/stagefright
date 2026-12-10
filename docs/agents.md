@@ -1,0 +1,60 @@
+# Submit requests from agents
+
+Start the packaged Stagefright app and create a binding in Settings → Bindings. A binding names one executable and its locally stored credential. Neither the CLI nor MCP can create a binding, decide a request, or accept a token.
+
+## CLI
+
+The helper lives inside the app at `Contents/Helpers/stagefright`. From this checkout, `just build` creates the bundle used in this example. In the app, configure a binding named `fixture` for `/bin/echo`, with a test-only credential, before trying it.
+
+```sh
+sf="$PWD/build/Stagefright.app/Contents/Helpers/stagefright"
+"$sf" --help
+receipt="$("$sf" receipt)"
+"$sf" submit --binding fixture --reason "Check exact argument passing" \
+  --receipt "$receipt" -- 'a b' '' --literal
+"$sf" result "$receipt"
+```
+
+`submit` returns immediately with a private receipt, a display ID and the current state. `--directory` overrides the current working directory. Every argument after `--` is sent separately and unchanged. The helper rejects arguments that are not valid UTF-8 before contacting the app. Quoting is for your shell. Stagefright does not run the arguments through a shell.
+
+If you omit `--receipt`, the helper generates one. If it gets no response from the app after attempting submission, the error JSON still includes that receipt. Preallocate and save the receipt first when your client might lose the entire reply. To retry, reuse the receipt and every original field. An exact retry returns the original request's current state without creating another review. The display UUID cannot look up a result.
+
+`result` returns the state and, when terminal, the execution result or denial reason if supplied. An execution that cannot be confirmed after a restart is `outcomeUnknown` and is never rerun automatically. CLI invocations emit one JSON object, except for help, the raw `receipt` command, and stdio MCP. Exit 2 indicates incorrect usage. Exit 1 indicates a client or broker error. A successfully retrieved denied or failed *request* is reported in JSON with CLI exit 0.
+
+## Register the MCP server
+
+In Settings → Agents choose Codex or Claude Code. Choose direct user configuration or, when found by Flyrail, a declared global Loadout source. Preview the paths and changes before applying. A Loadout source has one registration shared by its affected agents, so updating or removing it from either agent's settings changes the same source entry. The preview shows the affected scope. Registered status describes Flyrail's owned entry. It does not show whether an already running agent has loaded the server.
+
+For a direct registration, restart the host after applying or removing the entry. If Stagefright starts with `CLAUDE_CONFIG_DIR` set, direct Claude Code registration uses the `.claude.json` in that directory. For Loadout, run `loadout sync` after applying or removing the source registration, then restart the host. If you move the app, use Preview Update in Settings → Agents to point the registration at the new helper path. Stagefright can detect an update needed in a Loadout source when it can discover the original source. Preview Removal is available against the recorded installation even if the original Loadout setup has changed. Stagefright won't take over an unrelated entry with the same server name.
+
+For a manual Codex registration, use the absolute path where you installed the app. If you move the app, update the registration before starting a new session.
+
+```toml
+[mcp_servers.stagefright]
+command = "/Applications/Stagefright.app/Contents/Helpers/stagefright"
+args = ["mcp"]
+env_vars = ["CODEX_HOME"]
+```
+
+In another stdio host, set the same absolute command and argument. If the app runs with a separate `STAGEFRIGHT_STATE_DIR`, set only that path in the server's environment so the helper reaches the same socket. Do not add binding tokens to the host's MCP configuration or use an HTTP URL.
+
+The `submit` tool takes `binding`, an array named `arguments`, an absolute `directory`, a `reason`, and an optional `receipt`. Save the receipt from its response. The `result` tool takes only that receipt. Callers on hosts other than Codex should look it up when they need the outcome. The helper uses newline-delimited UTF-8 JSON-RPC on stdio, advertises only tools, and does not require the MCP Tasks extension. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+## Codex notices
+
+Stagefright recognizes the Codex MCP client and reads the thread UUID from `tools/call` metadata supplied by the host. Tool arguments cannot set the thread or any callback destination. When a request reaches a terminal state, Stagefright attempts a local `codex queue --thread UUID --message … --resume`. The fixed message has only the display ID and state. Get stdout, stderr, or the denial reason by calling `result` with the original receipt.
+
+The app must be running under the same local home and Codex profile as the MCP host. By default that is `$HOME/.codex`. With a nondefault `CODEX_HOME`, set it when starting the app and forward it to the MCP helper as shown above. A Loadout source can store an explicitly configured absolute profile path from the running app as a literal. The helper's profile hint must match the app's environment before it launches Codex. The helper never selects the queued process's executable, working directory, environment, or remote endpoint.
+
+Stagefright looks for `~/.local/bin/codex` as well as an executable on its own PATH and standard installation paths. This supports an app opened from Finder without a shell startup file. A successful queue command means Codex accepted the notice, not that the thread resumed or read it. If the tool is missing, the profile differs, or delivery fails or is interrupted, keep using receipt lookup. Stagefright never retries a claimed notice because it may already have reached the thread. Notification failures never change the request result.
+
+## Run the isolated Codex fixture
+
+Tested with the standalone Codex CLI 0.174.0 and Node 26.14.0. The regular Swift suite tests framing, receipts, notice recovery and profile matching, and direct and Loadout registration against disposable files. To exercise the signed helper from the actual bundle with two idle Codex threads and a fake model on loopback, run:
+
+```sh
+timeout 900 just build
+STAGEFRIGHT_RUN_CODEX_FIXTURE=1 timeout 900 swift test --filter packedHelperAndRealCodexUseTheSameIsolatedIdleThreads
+```
+
+Set `STAGEFRIGHT_FIXTURE_CODEX` or `STAGEFRIGHT_FIXTURE_NODE` to an absolute executable path if the defaults (`~/.local/bin/codex` and `/opt/homebrew/bin/node`) don't match your machine. The fixture uses a temporary home, Codex profile, Keychain and Stagefright socket. It applies the real Flyrail registration there, then tests exact CLI argument passing and retries, an accepted and a denied submission through stdio MCP, and one result notice targeting each original thread. It finishes by reopening the broker and checking both receipts again.

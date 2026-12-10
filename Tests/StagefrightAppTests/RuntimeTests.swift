@@ -1,0 +1,230 @@
+import Foundation
+import Security
+import StagefrightCore
+import Testing
+@testable import StagefrightApp
+
+#if DEBUG
+@Test(.timeLimit(.minutes(1)))
+@MainActor
+func socketUpdatesReviewAndOnlyTheReviewedRequestRuns() async throws {
+    let fixture = try RuntimeFixture()
+    defer { fixture.remove() }
+    let runtime = try fixture.start()
+    var changes = runtime.changes.makeAsyncIterator()
+    let model = ReviewModel()
+    model.connect(runtime)
+    try fixture.bind(using: runtime)
+    let bindingChanged = try #require(await changes.next())
+    #expect(bindingChanged == .bindingsChanged)
+    model.receive(bindingChanged)
+    #expect(model.bindings.map(\.id) == ["fixture"])
+
+    let first = try fixture.submit("reviewed")
+    let firstChange = try #require(await changes.next())
+    #expect(firstChange == .submitted(first.result.id))
+    model.receive(firstChange)
+    let presentation = try #require(model.selection.presentation)
+    #expect(model.selected?.id == first.result.id)
+    #expect(try fixture.result(first.receipt).state == .pending)
+    model.setPresented(true, for: presentation)
+    #expect(model.approve(presentation) == nil)
+    model.setEndVisible(true, for: presentation)
+
+    let second = try fixture.submit("unreviewed")
+    model.receive(try #require(await changes.next()))
+    #expect(try runtime.store.beginScore(first.result.id) == 1)
+    model.receive(try #require(await changes.next()))
+    #expect(model.queue.map(\.id) == [second.result.id, first.result.id])
+    #expect(model.selection.presentation == presentation)
+
+    let execution = try #require(model.approve(presentation))
+    #expect(model.approve(presentation) == nil)
+    await execution.value
+    for _ in 0..<3 { model.receive(try #require(await changes.next())) }
+    let succeeded = try fixture.result(first.receipt)
+    #expect(succeeded.state == .succeeded)
+    if case .execution(let output) = succeeded.completion {
+        #expect(output.stdout == "reviewed [REDACTED]\n")
+    } else {
+        Issue.record("Expected an execution result")
+    }
+    #expect(model.latestActivity?.result == succeeded)
+    #expect(model.queue.map(\.id) == [second.result.id])
+    #expect(model.approve(presentation) == nil)
+    #expect(try fixture.result(second.receipt).state == .pending)
+    let next = try #require(model.selection.presentation)
+    model.setPresented(true, for: next)
+    model.prepareDenial(next)
+    let draft = try #require(model.denialDraft)
+    #expect(draft.id == second.result.id)
+    try model.deny(draft, reason: "Changed after review")
+    model.receive(try #require(await changes.next()))
+    #expect(try fixture.result(second.receipt).completion == .denied(reason: "Changed after review"))
+    #expect(model.queue.isEmpty)
+    await runtime.beginShutdown().value
+}
+
+@Test(.timeLimit(.minutes(1)))
+func startupLockPrecedesRecoveryAndStartDoesNotReplayApprovalsOrClaims() async throws {
+    let fixture = try RuntimeFixture()
+    defer { fixture.remove() }
+    let runtime = try fixture.start()
+    try fixture.bind(using: runtime)
+    let claimed = try fixture.submit("claimed")
+    let approved = try fixture.submit("approved")
+    let claimedReview = try #require(try runtime.store.request(claimed.result.id)?.request)
+    let approvedReview = try #require(try runtime.store.request(approved.result.id)?.request)
+    #expect(try runtime.store.approve(claimedReview))
+    _ = try #require(try runtime.store.claim(claimedReview))
+    #expect(try runtime.store.approve(approvedReview))
+
+    #expect(throws: SocketTransportError.endpointInUse) {
+        _ = try fixture.start()
+    }
+    #expect(try fixture.result(claimed.receipt).state == .running)
+    await runtime.beginShutdown().value
+
+    let restarted = try fixture.start()
+    #expect(try fixture.result(claimed.receipt).state == .outcomeUnknown)
+    #expect(try fixture.result(approved.receipt).state == .pending)
+    #expect(try restarted.store.queue().map(\.id) == [approved.result.id])
+    #expect(try fixture.result(claimed.receipt).completion == .outcomeUnknown)
+    await restarted.beginShutdown().value
+}
+
+@Test(.timeLimit(.minutes(1)))
+@MainActor
+func normalShutdownFinishesTheRunningCommandBeforeAllowingRestart() async throws {
+    let fixture = try RuntimeFixture()
+    defer { fixture.remove() }
+    let runtime = try fixture.start()
+    let started = fixture.paths.directory.appendingPathComponent("started")
+    let allowExit = fixture.paths.directory.appendingPathComponent("allow-exit")
+    defer { try? Data().write(to: allowExit) }
+    try fixture.bind(using: runtime, script: """
+        #!/bin/sh
+        if [ "$1" = slow ]; then
+            : > started
+            while [ ! -e allow-exit ]; do /bin/sleep 0.02; done
+        fi
+        printf '%s\\n' "$1"
+
+        """)
+    let running = try fixture.submit("slow")
+    let queued = try fixture.submit("queued")
+    let pending = try fixture.submit("pending")
+    let runningReview = try #require(try runtime.store.request(running.result.id)?.request)
+    let queuedReview = try #require(try runtime.store.request(queued.result.id)?.request)
+    let pendingReview = try #require(try runtime.store.request(pending.result.id)?.request)
+    let activeExecution = Task { try await runtime.broker.approveAndExecute(runningReview) }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while !FileManager.default.fileExists(atPath: started.path), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(FileManager.default.fileExists(atPath: started.path))
+    let queuedExecution = Task { try await runtime.broker.approveAndExecute(queuedReview) }
+    while try fixture.result(queued.receipt).state != .approved, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(try fixture.result(queued.receipt).state == .approved)
+
+    let model = ReviewModel()
+    model.connect(runtime)
+    let presentation = try #require(model.selection.presentation)
+    model.setPresented(true, for: presentation)
+    model.setEndVisible(true, for: presentation)
+    model.prepareDenial(presentation)
+    let draft = try #require(model.denialDraft)
+    model.stopReviewing()
+    let shutdown = runtime.beginShutdown()
+    try model.deny(draft, reason: "Too late")
+    #expect(model.approve(presentation) == nil)
+    #expect(try await runtime.broker.approveAndExecute(pendingReview) == nil)
+    #expect(throws: SocketTransportError.endpointInUse) {
+        _ = try fixture.start()
+    }
+    #expect(try fixture.result(running.receipt).state == .running)
+    #expect(try fixture.result(queued.receipt).state == .approved)
+    #expect(try fixture.result(pending.receipt).state == .pending)
+    try Data().write(to: allowExit)
+    await shutdown.value
+    #expect(try await activeExecution.value?.state == .succeeded)
+    #expect(try await queuedExecution.value?.state == .approved)
+
+    let restarted = try fixture.start()
+    #expect(try fixture.result(running.receipt).state == .succeeded)
+    #expect(try fixture.result(queued.receipt).state == .pending)
+    #expect(try restarted.store.queue().map(\.id) == [queued.result.id, pending.result.id])
+    #expect(try fixture.result(pending.receipt).state == .pending)
+    await restarted.beginShutdown().value
+}
+
+struct RuntimeFixture {
+    let paths: StagefrightPaths
+    let keychain: SecKeychain
+    let client: UnixSocketClient
+
+    init() throws {
+        paths = StagefrightPaths(directory: URL(fileURLWithPath: "/tmp/sf-\(UUID())", isDirectory: true))
+        try paths.prepare()
+        var fixtureKeychain: SecKeychain?
+        let password = UUID().uuidString
+        let status = SecKeychainCreate(
+            paths.directory.appendingPathComponent("qa.keychain-db").path,
+            UInt32(password.utf8.count), password, false, nil, &fixtureKeychain
+        )
+        try #require(status == errSecSuccess)
+        keychain = try #require(fixtureKeychain)
+        client = UnixSocketClient(socketURL: paths.socket)
+    }
+
+    func start() throws -> StagefrightRuntime {
+        try StagefrightRuntime(environment: [
+            "STAGEFRIGHT_STATE_DIR": paths.directory.path,
+            "STAGEFRIGHT_QA": "1",
+        ])
+    }
+
+    func remove() {
+        #expect(SecKeychainDelete(keychain) == errSecSuccess)
+        try? FileManager.default.removeItem(at: paths.directory)
+    }
+
+    func bind(
+        using runtime: StagefrightRuntime,
+        script: String = "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$FIXTURE_TOKEN\"\n"
+    ) throws {
+        let file = paths.directory.appendingPathComponent("run")
+        try Data(script.utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        try runtime.broker.saveBinding(id: "fixture", executable: file.path, environmentVariable: "FIXTURE_TOKEN",
+                                       token: "synthetic-token-for-app-tests")
+    }
+
+    func submit(_ argument: String, directory: String? = nil) throws -> (result: RequestResult, receipt: String) {
+        let receipt = try RequestReceipt.generate()
+        let request = SubmitRequest(binding: "fixture", arguments: [argument], directory: directory ?? paths.directory.path,
+                                    reason: "Run an isolated fixture", receipt: receipt)
+        return (try call(.submit(request)), receipt)
+    }
+
+    func result(_ receipt: String) throws -> RequestResult { try call(.result(receipt: receipt)) }
+
+    private func call(_ request: IPCRequest) throws -> RequestResult {
+        switch try client.request(request) {
+        case .success(let result): return result
+        case .failure(let failure): throw failure
+        }
+    }
+}
+#endif
+
+@Test func clientAndAppCanResolveSameExplicitStateDirectory() throws {
+    let paths = try StagefrightPaths.configured(environment: ["STAGEFRIGHT_STATE_DIR": "/tmp/stagefright-test"])
+    #expect(paths.socket.path == "/tmp/stagefright-test/control.sock")
+    #expect(try StagefrightPaths.configured(environment: [:]) == .currentUser)
+    #expect(throws: StagefrightPathError.invalidStateDirectory) {
+        _ = try StagefrightPaths.configured(environment: ["STAGEFRIGHT_STATE_DIR": "relative"])
+    }
+}

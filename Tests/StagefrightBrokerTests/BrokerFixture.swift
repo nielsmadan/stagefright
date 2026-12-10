@@ -1,0 +1,94 @@
+import Foundation
+import StagefrightCore
+import Synchronization
+import Testing
+@testable import StagefrightBroker
+
+struct BrokerFixture {
+    let paths: StagefrightPaths
+    let store: RequestStore
+    let credentials: any CredentialStorage
+    let broker: CredentialBroker
+    let canary = "synthetic-broker-token-🎭-823147"
+    let variable = "STAGEFRIGHT_TEST_TOKEN"
+    let bindingID = "fixture"
+
+    init(
+        directory: URL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+        credentials: any CredentialStorage = FixtureCredentials(),
+        runner: RunnerConfiguration = RunnerConfiguration()
+    ) throws {
+        paths = StagefrightPaths(directory: directory)
+        try paths.prepare()
+        store = try RequestStore(databaseURL: paths.database)
+        self.credentials = credentials
+        broker = CredentialBroker(store: store, credentials: credentials, runner: runner)
+    }
+
+    var directory: URL { paths.directory }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func reviewed(_ id: UUID) throws -> RequestSnapshot {
+        try #require(try store.request(id)?.request)
+    }
+
+    func executable(name: String = "command", body: String, interpreter: String = "/bin/sh") throws -> String {
+        let file = directory.appendingPathComponent(name)
+        try Data("#!\(interpreter)\n\(body)\n".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        return file.path
+    }
+
+    @discardableResult
+    func bind(_ executable: String) throws -> BindingVersion {
+        try broker.saveBinding(id: bindingID, executable: executable, environmentVariable: variable, token: canary)
+    }
+
+    func submit(
+        binding: String? = nil,
+        arguments: [String] = [],
+        directory: String? = nil
+    ) throws -> (RequestResult, String) {
+        let receipt = try RequestReceipt.generate()
+        let request = SubmitRequest(
+            binding: binding ?? bindingID,
+            arguments: arguments,
+            directory: directory ?? self.directory.path,
+            reason: "Exercise the approved command",
+            receipt: receipt
+        )
+        let service = RequestService(store: store, inspectDirectory: CredentialBroker.inspectDirectory)
+        let result = service.handle(.submit(request))
+        switch result {
+        case .success(let request): return (request, receipt)
+        case .failure(let failure): throw failure
+        }
+    }
+}
+
+final class FixtureCredentials: CredentialStorage {
+    private let storage = Mutex<[String: String]>([:])
+
+    func add(_ token: String, account: String) {
+        storage.withLock { $0[account] = token }
+    }
+
+    func token(account: String) -> String? {
+        storage.withLock { $0[account] }
+    }
+
+    func remove(account: String) {
+        storage.withLock { _ = $0.removeValue(forKey: account) }
+    }
+}
+
+func execution(from result: RequestResult) throws -> ExecutionResult {
+    guard case .execution(let execution) = result.completion else {
+        Issue.record("Expected an execution result")
+        throw CredentialBrokerError.claimUnavailable
+    }
+    return execution
+}

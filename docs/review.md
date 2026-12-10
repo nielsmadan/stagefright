@@ -1,0 +1,44 @@
+# Review requests on macOS
+
+Run `just build` with the macOS 26 SDK or newer and open `build/Stagefright.app` on macOS 15 or later. You can copy the app to Applications and run it without the SwiftPM build directory. The app bundle contains the `stagefright` helper at `Contents/Helpers/stagefright` and the SwiftPM resource bundles under `Contents/Resources`. Builds are signed ad hoc by default. To use a local signing identity, set `STAGEFRIGHT_SIGN_IDENTITY` before building. `just build release` selects the release configuration.
+
+Open Settings to add a binding. The GitHub CLI and Cloudflare CLI presets fill in the binding ID and credential variable. Choose or enter the absolute executable path, including a script if desired, and enter the token. On an edit, leave the replacement token blank to keep the existing token. [Binding revisions and Keychain behavior](execution.md)
+
+Settings → Agents registers the packaged MCP helper in Codex or Claude Code, directly or through an existing global Loadout source. If you move the app after registering it, update the registration to point at the new location. The CLI works as soon as the app and a binding are ready. [Submitting with the CLI or MCP](agents.md)
+
+The menu-bar item opens the same resizable inbox as the global shortcut, Control–Shift–Command–R. Use Command–Up and Command–Down to move between requests, Command–Return to approve and Command–D to open the denial sheet. Shift–Command–Return submits the denial, with or without a reason. The Settings keyboard tab shows the shortcuts and whether macOS accepted the global binding. When a second opinion is configured, Command–L requests one for the displayed request.
+
+The review shows the versioned binding, its credential variable, executable path and SHA-256, effective working directory and each argument separately. When the submitted directory differs from the effective path, the review shows both. Empty arguments appear as `""`. Strings are escaped for display, not for shell input. For long commands, scroll to the end of the exact command to enable approval. Reviewing, closing or reopening the window never runs anything by itself.
+
+Quit stops new review decisions and waits for the current command to finish or reach its execution deadline. The local socket remains available during that wait. The next launch returns unclaimed approvals to the inbox for fresh review. Interrupted execution claims have an unknown outcome and are never replayed.
+
+## Optional scoring
+
+Open Settings → Scoring to enter either or both OpenRouter model IDs. The automatic model must support Decisions. It estimates material risk and whether the command matches the caller’s reason. The second-opinion model must support structured chat outputs. It provides a risk level, a recommendation, an explanation and, when it recommends denial, an editable denial draft. Leave either model blank to keep that assessment off.
+
+Choose Stagefright Keychain to save a dedicated OpenRouter key, or launch the app with `OPENROUTER_API_KEY` and select that source. The chosen source is used without fallback. Model IDs and source are stored locally, separately from the key. Enabled scoring sends the executable path, exact arguments, effective working directory, submitted directory when different, caller’s reason, and binding ID and revision to OpenRouter. Stagefright does not send binding tokens, receipts or Codex thread IDs as part of the assessment.
+
+Automatic scoring runs for new requests and catches up on the pending inbox when enabled. A restart retries unfinished automatic assessments. Interrupted second opinions can be requested again. Starting an assessment moves its request to the back of the inbox. Completion does not move it. Both assessments are advisory and remain visible independently. A denial reason is prefilled only when the latest second opinion successfully recommends denial. A failed or pending assessment does not block manual review.
+
+## Test with a disposable Keychain
+
+In a debug build only, `STAGEFRIGHT_QA=1` uses the named Keychain file inside an explicit separate state directory. The app does not set the default Keychain. This mode also disables OpenRouter network calls and keeps any scoring key in memory. Use a short directory path so its Unix socket can be opened.
+
+```sh
+sf_test="$(mktemp -d /tmp/stagefright-qa.XXXXXX)"
+security create-keychain -p stagefright-test-only "$sf_test/qa.keychain-db"
+security unlock-keychain -p stagefright-test-only "$sf_test/qa.keychain-db"
+STAGEFRIGHT_QA=1 STAGEFRIGHT_STATE_DIR="$sf_test" build/Stagefright.app/Contents/MacOS/StagefrightApp
+```
+
+In Settings add a binding for `/bin/echo`, with credential variable `STAGEFRIGHT_TEST_TOKEN` and a synthetic token. Point the submitting process at the same `STAGEFRIGHT_STATE_DIR`. Quit the test instance before deleting `"$sf_test/qa.keychain-db"` with `security delete-keychain`. Remove the disposable directory once finished.
+
+## In-process integration
+
+The app's `StagefrightRuntime` owns the paths, store, broker, event stream and socket. It resets unclaimed approvals and recovers interrupted claims while the socket endpoint lock is held.
+
+`StagefrightDelegate.requestChanged` receives committed store changes on the main actor after the inbox updates. Use `.submitted(id)` for new requests only. Use `.stateChanged(id)` as a cue to read the current durable result. Events can arrive out of order across writer threads, and startup work must scan storage for anything committed before a previous process exited. The store emits updates after releasing the database lock. These hooks are in-process and are not reachable through the socket.
+
+`ReviewModel` passes store events to its scoring controller. The app’s existing callback for other consumers remains independent. Each scoring kind has its own durable revision, and the store accepts a result only for the current attempt on a still-pending request.
+
+The runtime separately wakes its Codex notice worker on terminal-state changes and at startup. That path does not depend on the review window's event stream or on scoring.

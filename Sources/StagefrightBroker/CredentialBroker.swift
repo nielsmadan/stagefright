@@ -1,0 +1,276 @@
+import Darwin
+import Foundation
+import Security
+import StagefrightCore
+import Synchronization
+
+public enum BindingPreset: String, CaseIterable, Identifiable, Sendable {
+    case gh, cf
+
+    public var id: String { rawValue }
+    public var environmentVariable: String {
+        switch self {
+        case .gh: "GH_TOKEN"
+        case .cf: "CLOUDFLARE_API_TOKEN"
+        }
+    }
+}
+
+public enum CredentialBrokerError: Error, Equatable, LocalizedError, Sendable {
+    case credentialRequired
+    case invalidCredential
+    case reservedEnvironmentVariable
+    case invalidExecutable
+    case executableChanged
+    case directoryChanged
+    case bindingChanged
+    case invalidArguments
+    case keychain(Int32)
+    case credentialCleanupFailed
+    case launch(Int32)
+    case claimUnavailable
+
+    public var errorDescription: String? {
+        switch self {
+        case .credentialRequired:
+            "A token is required. Add or replace the binding token in Settings."
+        case .invalidCredential:
+            "Use a nonblank token of at most 8 KiB that contains no NUL."
+        case .reservedEnvironmentVariable:
+            "Use a credential variable that does not configure the process or its interpreter."
+        case .invalidExecutable:
+            "Select a readable, executable file using its absolute path."
+        case .executableChanged:
+            "The executable changed. Review it in Settings and submit a new request."
+        case .directoryChanged:
+            "The reviewed working directory changed or is no longer accessible."
+        case .bindingChanged:
+            "The reviewed binding was changed or removed. Submit a new request."
+        case .invalidArguments:
+            "The command contains a NUL and could not be started."
+        case .keychain(let status):
+            "Stagefright could not access its Keychain item (\(status))."
+        case .credentialCleanupFailed:
+            "The binding was changed, but Stagefright could not remove its previous Keychain item."
+        case .launch(let code):
+            "The command could not be started. \(String(cString: strerror(code)))"
+        case .claimUnavailable:
+            "Stagefright could not record the command outcome for its execution claim."
+        }
+    }
+}
+
+public final class CredentialBroker: Sendable {
+    private let store: RequestStore
+    private let credentials: any CredentialStorage
+    private let runner: RunnerConfiguration
+    private let bindingsAndLaunch = Mutex<Void>(())
+    private let acceptingExecutions = Mutex(true)
+    private let executionQueue = DispatchQueue(label: "Stagefright.Execution", qos: .userInitiated)
+
+    public convenience init(store: RequestStore) {
+        self.init(store: store, credentials: KeychainCredentials(), runner: RunnerConfiguration())
+    }
+
+    #if DEBUG
+    public convenience init(store: RequestStore, isolatedKeychainAt url: URL) throws {
+        var attributes = stat()
+        guard url.isFileURL, lstat(url.path, &attributes) == 0,
+              attributes.st_mode & S_IFMT == S_IFREG, attributes.st_uid == geteuid() else {
+            throw StagefrightPathError.insecurePath(url.path)
+        }
+        var keychain: SecKeychain?
+        let status = SecKeychainOpen(url.path, &keychain)
+        guard status == errSecSuccess, let keychain else {
+            throw CredentialBrokerError.keychain(status)
+        }
+        self.init(store: store, credentials: KeychainCredentials(keychain: keychain))
+    }
+    #endif
+
+    init(store: RequestStore, credentials: any CredentialStorage, runner: RunnerConfiguration = RunnerConfiguration()) {
+        self.store = store
+        self.credentials = credentials
+        self.runner = runner
+    }
+
+    public static func inspectDirectory(_ path: String) throws -> DirectoryInspection {
+        do {
+            let directory = try CheckedDirectory(path)
+            return DirectoryInspection(identity: directory.identity, effectivePath: directory.effectivePath)
+        } catch {
+            throw RequestStoreError.invalidRequest("Select an existing, accessible working directory.")
+        }
+    }
+
+    @discardableResult
+    public func saveBinding(
+        id: String,
+        executable: String,
+        environmentVariable: String,
+        token: String? = nil
+    ) throws -> BindingVersion {
+        let checked = try CheckedExecutable(executable)
+        try Self.validateEnvironmentVariable(environmentVariable)
+        return try bindingsAndLaunch.withLock { _ in
+            let current = try store.binding(id)
+            let secret = try token ?? current.flatMap { try credentials.token(account: $0.definition.credential.keychainAccount) }
+            guard let secret else { throw CredentialBrokerError.credentialRequired }
+            try Self.validateToken(secret)
+            try checked.verifyPath()
+            if token == nil, let current,
+               current.definition.executable.utf8.elementsEqual(executable.utf8),
+               current.definition.executableSHA256 == checked.sha256,
+               current.definition.credential.environmentVariable == environmentVariable {
+                return current
+            }
+
+            let account = UUID().uuidString
+            try credentials.add(secret, account: account)
+            let saved: BindingVersion
+            do {
+                saved = try store.saveBinding(BindingDefinition(
+                    id: id,
+                    executable: executable,
+                    executableSHA256: checked.sha256,
+                    credential: CredentialBinding(keychainAccount: account, environmentVariable: environmentVariable)
+                ))
+            } catch {
+                try? credentials.remove(account: account)
+                throw error
+            }
+            if let current { try removeToken(for: current) }
+            return saved
+        }
+    }
+
+    @discardableResult
+    public func removeBinding(_ id: String) throws -> Bool {
+        try bindingsAndLaunch.withLock { _ in
+            guard let current = try store.binding(id), try store.removeBinding(id) else { return false }
+            try removeToken(for: current)
+            return true
+        }
+    }
+
+    public func approveAndExecute(_ reviewed: RequestSnapshot) async throws -> RequestResult? {
+        guard try acceptingExecutions.withLock({ try $0 && store.approve(reviewed) }) else { return nil }
+        return try await onExecutionQueue { [self] in
+            let claim = try acceptingExecutions.withLock { try $0 ? store.claim(reviewed) : nil }
+            if let claim { return try execute(claim) }
+            return try store.request(reviewed.id)?.result
+        }
+    }
+
+    public func stopAcceptingExecutions() {
+        acceptingExecutions.withLock { $0 = false }
+    }
+
+    public func waitForActiveExecution() async {
+        await withCheckedContinuation { continuation in
+            executionQueue.async { continuation.resume() }
+        }
+    }
+
+    private func execute(_ claim: ExecutionClaim) throws -> RequestResult {
+        let result: ExecutionResult?
+        do {
+            result = try run(claim.request)
+        } catch {
+            let message = (error as? CredentialBrokerError)?.localizedDescription
+                ?? "Stagefright could not validate the approved command."
+            result = ExecutionResult(termination: .notStarted(message: message))
+        }
+        return try finish(claim, with: result)
+    }
+
+    private func run(_ request: RequestSnapshot) throws -> ExecutionResult? {
+        let home = try PrivateCommandHome()
+        defer { home.remove() }
+        let (child, token) = try bindingsAndLaunch.withLock { _ in try start(request, home: home.path) }
+        return child.capture(token: token, timeout: runner.timeout)
+    }
+
+    private func start(_ request: RequestSnapshot, home: String) throws -> (SpawnedCommand, String) {
+        try requireActive(request.binding)
+        let definition = request.binding.definition
+        let directory = try CheckedDirectory(request.directory)
+        guard directory.identity == request.workingDirectoryIdentity,
+              directory.effectivePath.utf8.elementsEqual((request.effectiveDirectory ?? request.directory).utf8) else {
+            throw CredentialBrokerError.directoryChanged
+        }
+        let executable: CheckedExecutable
+        do {
+            executable = try CheckedExecutable(definition.executable)
+        } catch {
+            throw CredentialBrokerError.executableChanged
+        }
+        guard executable.sha256 == definition.executableSHA256 else {
+            throw CredentialBrokerError.executableChanged
+        }
+        let variable = definition.credential.environmentVariable
+        try Self.validateEnvironmentVariable(variable)
+        guard let token = try credentials.token(account: definition.credential.keychainAccount) else {
+            throw CredentialBrokerError.credentialRequired
+        }
+        try Self.validateToken(token)
+        let child = try SpawnedCommand.launch(
+            executable: executable,
+            arguments: request.arguments,
+            directory: directory,
+            environment: runner.environment(variable: variable, token: token, home: home)
+        ) {
+            try requireActive(request.binding)
+        }
+        return (child, token)
+    }
+
+    private func finish(_ claim: ExecutionClaim, with result: ExecutionResult?) throws -> RequestResult {
+        let finished: Bool
+        if let result {
+            finished = try store.finish(claim, with: result)
+        } else {
+            finished = try store.finishUnknown(claim)
+        }
+        guard finished, let record = try store.request(claim.request.id) else {
+            throw CredentialBrokerError.claimUnavailable
+        }
+        return record.result
+    }
+
+    private func requireActive(_ binding: BindingVersion) throws {
+        guard try store.binding(binding.id) == binding else { throw CredentialBrokerError.bindingChanged }
+    }
+
+    private func removeToken(for binding: BindingVersion) throws {
+        do {
+            try credentials.remove(account: binding.definition.credential.keychainAccount)
+        } catch {
+            throw CredentialBrokerError.credentialCleanupFailed
+        }
+    }
+
+    private func onExecutionQueue<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            executionQueue.async { continuation.resume(with: Result(catching: operation)) }
+        }
+    }
+
+    private static func validateToken(_ value: String) throws {
+        guard value.utf8.count <= 8 * 1024, !value.utf8.contains(0),
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CredentialBrokerError.invalidCredential
+        }
+    }
+
+    private static func validateEnvironmentVariable(_ variable: String) throws {
+        let reserved = [
+            "PATH", "LANG", "HOME", "PWD", "SHELL", "TMPDIR", "USER", "LOGNAME",
+            "ENV", "BASH_ENV", "ZDOTDIR", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME",
+        ]
+        let prefixes = ["LC_", "DYLD_", "LD_"]
+        guard !reserved.contains(variable), !prefixes.contains(where: { variable.hasPrefix($0) }) else {
+            throw CredentialBrokerError.reservedEnvironmentVariable
+        }
+    }
+}

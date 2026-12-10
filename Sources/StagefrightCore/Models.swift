@@ -1,0 +1,397 @@
+import CryptoKit
+import Foundation
+import Security
+
+public enum StagefrightLimits {
+    public static let requestFrameBytes = 128 * 1024
+    public static let responseFrameBytes = 512 * 1024
+    public static let argumentCount = 256
+    public static let argumentBytes = 64 * 1024
+    public static let directoryBytes = 4 * 1024
+    public static let reasonBytes = 4 * 1024
+    public static let outputBytes = 16 * 1024
+}
+
+public enum RequestReceipt {
+    public static func generate() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = bytes.withUnsafeMutableBytes { random in
+            SecRandomCopyBytes(kSecRandomDefault, random.count, random.baseAddress!)
+        }
+        guard status == errSecSuccess else {
+            throw RequestStoreError.randomnessUnavailable(status)
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func isValid(_ receipt: String) -> Bool {
+        receipt.utf8.count == 64 && receipt.utf8.allSatisfy {
+            (48...57).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    static func digest(_ receipt: String) -> Data {
+        Data(SHA256.hash(data: Data(receipt.utf8)))
+    }
+}
+
+public struct CredentialBinding: Codable, Equatable, Sendable {
+    public let keychainAccount: String
+    public let environmentVariable: String
+
+    public init(keychainAccount: String, environmentVariable: String) {
+        self.keychainAccount = keychainAccount
+        self.environmentVariable = environmentVariable
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.keychainAccount.utf8.elementsEqual(rhs.keychainAccount.utf8)
+            && lhs.environmentVariable.utf8.elementsEqual(rhs.environmentVariable.utf8)
+    }
+}
+
+public struct BindingDefinition: Codable, Equatable, Sendable {
+    public let id: String
+    public let executable: String
+    public let executableSHA256: String
+    public let credential: CredentialBinding
+
+    public init(id: String, executable: String, executableSHA256: String, credential: CredentialBinding) {
+        self.id = id
+        self.executable = executable
+        self.executableSHA256 = executableSHA256
+        self.credential = credential
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id.utf8.elementsEqual(rhs.id.utf8)
+            && lhs.executable.utf8.elementsEqual(rhs.executable.utf8)
+            && lhs.executableSHA256 == rhs.executableSHA256 && lhs.credential == rhs.credential
+    }
+}
+
+public struct BindingVersion: Codable, Equatable, Identifiable, Sendable {
+    public let definition: BindingDefinition
+    public let revision: Int
+    public var id: String { definition.id }
+
+    init(definition: BindingDefinition, revision: Int) {
+        self.definition = definition
+        self.revision = revision
+    }
+}
+
+public struct SubmitRequest: Codable, Equatable, Sendable {
+    public let binding: String
+    public let arguments: [String]
+    public let directory: String
+    public let reason: String
+    public let receipt: String
+    public let codexThreadID: UUID?
+    public let codexEnvironment: CodexRoutingEnvironment?
+
+    enum CodingKeys: String, CodingKey {
+        case binding, arguments, directory, reason, receipt, codexEnvironment
+        case codexThreadID = "codexThreadId"
+    }
+
+    public init(
+        binding: String,
+        arguments: [String],
+        directory: String,
+        reason: String,
+        receipt: String,
+        codexThreadID: UUID? = nil,
+        codexEnvironment: CodexRoutingEnvironment? = nil
+    ) {
+        self.binding = binding
+        self.arguments = arguments
+        self.directory = directory
+        self.reason = reason
+        self.receipt = receipt
+        self.codexThreadID = codexThreadID
+        self.codexEnvironment = codexEnvironment
+    }
+}
+
+public struct CodexRoutingEnvironment: Codable, Sendable {
+    public let home: String
+    public let codexHome: String
+
+    public init(home: String, codexHome: String) {
+        self.home = home
+        self.codexHome = codexHome
+    }
+
+    public static func configured(environment: [String: String], accountHome: String) -> Self? {
+        let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? accountHome
+        let codexHome = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".codex").path
+        guard Self.isAbsolutePath(home), Self.isAbsolutePath(codexHome) else { return nil }
+        return Self(
+            home: URL(fileURLWithPath: home).standardizedFileURL.path,
+            codexHome: URL(fileURLWithPath: codexHome).standardizedFileURL.path
+        )
+    }
+
+    public static func isAbsolutePath(_ value: String) -> Bool {
+        value.hasPrefix("/") && value.utf8.count <= StagefrightLimits.directoryBytes && !value.utf8.contains(0)
+    }
+}
+
+extension CodexRoutingEnvironment: Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.home.utf8.elementsEqual(rhs.home.utf8)
+            && lhs.codexHome.utf8.elementsEqual(rhs.codexHome.utf8)
+    }
+}
+
+public struct CodexNotice: Equatable, Sendable {
+    public let requestID: UUID
+    public let threadID: UUID
+    public let state: RequestState
+    public let environment: CodexRoutingEnvironment
+}
+
+public enum CodexNoticeDelivery: String, Equatable, Sendable {
+    case pending, claimed, queued, failed, interrupted
+}
+
+public enum CodexNoticeAttempt: String, Equatable, Sendable {
+    case queued, failed
+}
+
+public struct WorkingDirectoryIdentity: Codable, Equatable, Sendable {
+    public let device: UInt64
+    public let inode: UInt64
+
+    public init(device: UInt64, inode: UInt64) {
+        self.device = device
+        self.inode = inode
+    }
+}
+
+public struct DirectoryInspection: Sendable {
+    public let identity: WorkingDirectoryIdentity
+    public let effectivePath: String
+
+    public init(identity: WorkingDirectoryIdentity, effectivePath: String) {
+        self.identity = identity
+        self.effectivePath = effectivePath
+    }
+}
+
+public struct RequestSnapshot: Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let binding: BindingVersion
+    public let arguments: [String]
+    public let directory: String
+    public let effectiveDirectory: String?
+    public let reason: String
+    public let codexThreadID: UUID?
+    public let workingDirectoryIdentity: WorkingDirectoryIdentity
+    public let submittedAt: Date
+
+    public var distinctSubmittedDirectory: String? {
+        effectiveDirectory?.utf8.elementsEqual(directory.utf8) == true ? nil : directory
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.binding == rhs.binding
+            && lhs.arguments.count == rhs.arguments.count
+            && zip(lhs.arguments, rhs.arguments).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+            && lhs.directory.utf8.elementsEqual(rhs.directory.utf8)
+            && lhs.effectiveDirectory.map { Data($0.utf8) } == rhs.effectiveDirectory.map { Data($0.utf8) }
+            && lhs.reason.utf8.elementsEqual(rhs.reason.utf8)
+            && lhs.codexThreadID == rhs.codexThreadID
+            && lhs.workingDirectoryIdentity == rhs.workingDirectoryIdentity && lhs.submittedAt == rhs.submittedAt
+    }
+}
+
+public enum RequestState: String, Codable, Equatable, Sendable {
+    case pending, approved, running, succeeded, failed, denied, outcomeUnknown
+
+    public var isTerminal: Bool {
+        switch self {
+        case .succeeded, .failed, .denied, .outcomeUnknown: true
+        case .pending, .approved, .running: false
+        }
+    }
+}
+
+public enum ExecutionTermination: Codable, Equatable, Sendable {
+    case exited(status: Int32)
+    case signaled(signal: Int32)
+    case timedOut
+    case notStarted(message: String)
+}
+
+public struct ExecutionResult: Codable, Equatable, Sendable {
+    public let termination: ExecutionTermination
+    public let stdout: String
+    public let stderr: String
+    public let stdoutTruncated: Bool
+    public let stderrTruncated: Bool
+
+    public init(
+        termination: ExecutionTermination,
+        stdout: String = "",
+        stderr: String = "",
+        stdoutTruncated: Bool = false,
+        stderrTruncated: Bool = false
+    ) {
+        if case .notStarted(let message) = termination {
+            self.termination = .notStarted(message: boundedUTF8(message, to: StagefrightLimits.reasonBytes))
+        } else {
+            self.termination = termination
+        }
+        self.stdout = boundedUTF8(stdout, to: StagefrightLimits.outputBytes)
+        self.stderr = boundedUTF8(stderr, to: StagefrightLimits.outputBytes)
+        self.stdoutTruncated = stdoutTruncated || self.stdout.utf8.count < stdout.utf8.count
+        self.stderrTruncated = stderrTruncated || self.stderr.utf8.count < stderr.utf8.count
+    }
+
+    public var succeeded: Bool { termination == .exited(status: 0) }
+
+    var bounded: Self {
+        Self(
+            termination: termination,
+            stdout: stdout,
+            stderr: stderr,
+            stdoutTruncated: stdoutTruncated,
+            stderrTruncated: stderrTruncated
+        )
+    }
+}
+
+public enum RequestCompletion: Codable, Equatable, Sendable {
+    case execution(ExecutionResult)
+    case denied(reason: String?)
+    case outcomeUnknown
+}
+
+public struct RequestResult: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let state: RequestState
+    public let completion: RequestCompletion?
+}
+
+public struct ExecutionClaim: Equatable, Sendable {
+    public let request: RequestSnapshot
+    public let claimID: UUID
+}
+
+public enum ScoreRisk: String, Codable, Equatable, Sendable {
+    case low, medium, high
+}
+
+public enum ScoreRecommendation: String, Codable, Equatable, Sendable {
+    case approve, deny, review
+}
+
+public enum ScoreKind: Hashable, Sendable {
+    case automatic, secondOpinion
+}
+
+public struct RequestScore: Codable, Equatable, Sendable {
+    public let risk: ScoreRisk
+    public let recommendation: ScoreRecommendation
+    public let rationale: String?
+    public let denialReason: String?
+
+    public init(
+        risk: ScoreRisk, recommendation: ScoreRecommendation, rationale: String? = nil, denialReason: String? = nil
+    ) {
+        self.risk = risk
+        self.recommendation = recommendation
+        self.rationale = rationale
+        self.denialReason = denialReason
+    }
+}
+
+public enum ScoreCompletion: Codable, Equatable, Sendable {
+    case scored(RequestScore)
+    case failed(message: String)
+
+    var bounded: Self {
+        switch self {
+        case .scored(let score):
+            .scored(RequestScore(
+                risk: score.risk,
+                recommendation: score.recommendation,
+                rationale: score.rationale.map { boundedUTF8($0, to: StagefrightLimits.reasonBytes) },
+                denialReason: score.denialReason.map { boundedUTF8($0, to: StagefrightLimits.reasonBytes) }
+            ))
+        case .failed(let message):
+            .failed(message: boundedUTF8(message, to: StagefrightLimits.reasonBytes))
+        }
+    }
+}
+
+public struct ScoreAttempt: Equatable, Sendable {
+    public let requestID: UUID
+    public let revision: Int
+}
+
+public struct ScoreState: Equatable, Sendable {
+    public let revision: Int
+    public let completion: ScoreCompletion?
+    public let model: String?
+    public let denialSuggestion: String?
+
+    public var isPending: Bool { revision > 0 && completion == nil }
+    public var assessment: RequestScore? {
+        guard case .scored(let assessment) = completion else { return nil }
+        return assessment
+    }
+}
+
+public struct RequestRecord: Equatable, Identifiable, Sendable {
+    public let request: RequestSnapshot
+    public let state: RequestState
+    public let completion: RequestCompletion?
+    public let score: ScoreState
+    public let automaticScore: ScoreState
+
+    public var id: UUID { request.id }
+    public var result: RequestResult { RequestResult(id: id, state: state, completion: completion) }
+}
+
+public enum RequestStoreError: Error, Equatable, LocalizedError, Sendable {
+    case invalidBinding(String)
+    case invalidRequest(String)
+    case unknownBinding
+    case invalidReceipt
+    case receiptConflict
+    case requestNotFound
+    case reviewChanged
+    case unsupportedSchema(Int)
+    case corruptStorage
+    case storage(code: Int32, message: String)
+    case randomnessUnavailable(Int32)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidBinding(let message), .invalidRequest(let message): message
+        case .unknownBinding: "The binding does not exist or is retired."
+        case .invalidReceipt: "The receipt must be 64 lowercase hexadecimal characters."
+        case .receiptConflict: "The receipt is already assigned to a different submission."
+        case .requestNotFound: "No request matches this receipt."
+        case .reviewChanged: "The request changed after it was shown. Review it again before approving."
+        case .unsupportedSchema(let version): "The request database uses unsupported schema \(version)."
+        case .corruptStorage: "The request database contains an invalid record."
+        case .storage(_, let message): "Request database error. \(message)"
+        case .randomnessUnavailable: "Could not generate a secure random receipt."
+        }
+    }
+}
+
+func boundedUTF8(_ value: String, to limit: Int) -> String {
+    let bytes = value.utf8
+    guard bytes.count > limit else { return value }
+    var end = bytes.index(bytes.startIndex, offsetBy: limit)
+    while bytes[end] & 0xC0 == 0x80 {
+        bytes.formIndex(before: &end)
+    }
+    return String(decoding: bytes[..<end], as: UTF8.self)
+}

@@ -1,0 +1,141 @@
+import Foundation
+import StagefrightCore
+
+public enum StagefrightCommand {
+    public static func run(
+        argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+    ) -> Int32 {
+        var arguments: [String] = []
+        for index in 1..<max(1, Int(argc)) {
+            guard let argument = argv[index], let value = String(validatingCString: argument) else {
+                try? writeLine("stagefright: Argument \(index) is not valid UTF-8.", to: .standardError)
+                return 2
+            }
+            arguments.append(value)
+        }
+        return run(arguments: arguments)
+    }
+
+    public static func run(
+        arguments: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        workingDirectory: String = FileManager.default.currentDirectoryPath,
+        input: FileHandle = .standardInput,
+        output: FileHandle = .standardOutput,
+        error: FileHandle = .standardError
+    ) -> Int32 {
+        let command: Command
+        do {
+            command = try Command(arguments: arguments, workingDirectory: workingDirectory)
+        } catch let usage {
+            try? writeLine("stagefright: \(usage.localizedDescription) Run stagefright --help.", to: error)
+            return 2
+        }
+        let client = Client(environment: environment)
+        do {
+            switch command {
+            case .help:
+                try writeLine(help, to: output)
+            case .receipt:
+                try writeLine(RequestReceipt.generate(), to: output)
+            case .submit(let binding, let arguments, let directory, let reason, let receipt):
+                return try write(client.submit(
+                    binding: binding, arguments: arguments, directory: directory, reason: reason, receipt: receipt
+                ), to: output)
+            case .result(let receipt):
+                return try write(client.result(receipt: receipt), to: output)
+            case .mcp:
+                var server = MCPServer(client: client, environment: environment)
+                try server.run(input: input, output: output)
+            }
+            return 0
+        } catch let failure {
+            try? writeLine("stagefright: \(failure.localizedDescription)", to: error)
+            return 1
+        }
+    }
+
+    private static let help = """
+        Stagefright submits credentialed commands for local human review.
+
+        Usage:
+          stagefright submit --binding ID --reason TEXT [--directory PATH] [--receipt TOKEN] -- [ARG ...]
+          stagefright result TOKEN
+          stagefright receipt
+          stagefright mcp
+          stagefright --help
+
+        Submit returns JSON with a receipt and the current state without waiting for review.
+        Everything after -- is an argument passed unchanged. Arguments must be valid UTF-8.
+        The default directory is the current one.
+        Keep the receipt private and use it to look up the result. To retry a submission,
+        reuse the receipt and all the original fields. `stagefright receipt` preallocates one.
+        """
+
+    private static func write(_ reply: ClientReply, to output: FileHandle) throws -> Int32 {
+        try output.write(contentsOf: clientJSON(reply) + Data([10]))
+        return reply.error == nil ? 0 : 1
+    }
+}
+
+enum Command: Equatable {
+    case help
+    case receipt
+    case submit(binding: String, arguments: [String], directory: String, reason: String, receipt: String?)
+    case result(String)
+    case mcp
+
+    init(arguments: [String], workingDirectory: String) throws {
+        guard let name = arguments.first else {
+            self = .help
+            return
+        }
+        let options = arguments.dropFirst()
+        if (["help", "-h", "--help"].contains(name) && options.isEmpty)
+            || (["submit", "receipt", "result", "mcp"].contains(name) && Array(options) == ["--help"]) {
+            self = .help
+            return
+        }
+        switch name {
+        case "submit":
+            var remaining = options
+            var values: [String: String] = [:]
+            while let flag = remaining.popFirst(), flag != "--" {
+                guard ["--binding", "--reason", "--directory", "--receipt"].contains(flag) else {
+                    throw Usage("Use -- before command arguments.")
+                }
+                guard values[flag] == nil, let value = remaining.popFirst() else {
+                    throw Usage("Each submit option takes one value and can only appear once.")
+                }
+                values[flag] = value
+            }
+            guard let binding = values["--binding"], let reason = values["--reason"] else {
+                throw Usage("Submit requires --binding and --reason.")
+            }
+            self = .submit(
+                binding: binding, arguments: Array(remaining), directory: values["--directory"] ?? workingDirectory,
+                reason: reason, receipt: values["--receipt"]
+            )
+        case "receipt" where options.isEmpty:
+            self = .receipt
+        case "result" where options.count == 1:
+            self = .result(options[options.startIndex])
+        case "mcp" where options.isEmpty:
+            self = .mcp
+        case "result":
+            throw Usage("Result requires one receipt.")
+        default:
+            throw Usage("Unknown command or unexpected arguments.")
+        }
+    }
+}
+
+private struct Usage: LocalizedError {
+    let errorDescription: String?
+
+    init(_ message: String) { errorDescription = message }
+}
+
+private func writeLine(_ value: String, to handle: FileHandle) throws {
+    try handle.write(contentsOf: Data((value + "\n").utf8))
+}
