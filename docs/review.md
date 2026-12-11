@@ -6,6 +6,8 @@ Open Settings to add a binding. The GitHub CLI and Cloudflare CLI presets fill i
 
 Settings → Agents registers the packaged MCP helper in Codex or Claude Code, directly or through an existing global Loadout source. If you move the app after registering it, update the registration to point at the new location. The CLI works as soon as the app and a binding are ready. [Submitting with the CLI or MCP](agents.md)
 
+In the packaged app, open Settings → Notifications and enable **Notify me when a new request arrives**. Allow notifications when macOS asks. Clicking a banner opens the inbox. The banner contains no command, directory, reason or token. An exact retry or a restart with pending requests does not produce another banner. System Settings → Notifications and Focus control how macOS presents it.
+
 The menu-bar item opens the same resizable inbox as the global shortcut, Control–Shift–Command–R. Use Command–Up and Command–Down to move between requests, Command–Return to approve and Command–D to open the denial sheet. Shift–Command–Return submits the denial, with or without a reason. The Settings keyboard tab shows the shortcuts and whether macOS accepted the global binding. When a second opinion is configured, Command–L requests one for the displayed request.
 
 The review shows the versioned binding, its credential variable, executable path and SHA-256, effective working directory and each argument separately. When the submitted directory differs from the effective path, the review shows both. Empty arguments appear as `""`. Strings are escaped for display, not for shell input. For long commands, scroll to the end of the exact command to enable approval. Reviewing, closing or reopening the window never runs anything by itself.

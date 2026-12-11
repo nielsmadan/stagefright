@@ -10,6 +10,10 @@ struct StagefrightSettings: View {
         TabView {
             BindingSettings(model: delegate.model)
                 .tabItem { Label("Bindings", systemImage: "key") }
+            if let notifications = delegate.notifications {
+                RequestNotificationSettings(notifications: notifications)
+                    .tabItem { Label("Notifications", systemImage: "bell") }
+            }
             ShortcutSettings(shortcuts: delegate.shortcuts)
                 .tabItem { Label("Shortcuts", systemImage: "keyboard") }
             if let runtime = delegate.model.runtime {

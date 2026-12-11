@@ -2,6 +2,7 @@ import AppKit
 import OSLog
 import StagefrightCore
 import SwiftUI
+import UserNotifications
 
 @main
 struct StagefrightApplication: App {
@@ -27,9 +28,10 @@ struct StagefrightApplication: App {
 }
 
 @MainActor
-final class StagefrightDelegate: NSObject, NSApplicationDelegate {
+final class StagefrightDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     static let reviewWindowID = "review"
     let model = ReviewModel()
+    let notifications = Bundle.main.bundleURL.pathExtension == "app" ? RequestNotifications() : nil
     lazy var shortcuts = ReviewShortcuts { [weak self] in self?.showReview() }
     var requestChanged: ((RequestStoreChange) -> Void)?
     var openReview: (() -> Void)?
@@ -39,6 +41,24 @@ final class StagefrightDelegate: NSObject, NSApplicationDelegate {
     private var isTerminating = false
     private var statusItem: NSStatusItem?
     private let logger = Logger(subsystem: "com.nielsmadan.stagefright", category: "app")
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if notifications != nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            await showReview()
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !didStart else { return }
@@ -59,6 +79,17 @@ final class StagefrightDelegate: NSObject, NSApplicationDelegate {
                     self.model.receive(change)
                     self.refreshStatusItem()
                     self.requestChanged?(change)
+                    if let notifications = self.notifications, notifications.enabled {
+                        switch change {
+                        case .submitted(let id), .stateChanged(let id):
+                            Task {
+                                await notifications.receive(change) {
+                                    self.model.queue.contains { $0.id == id }
+                                }
+                            }
+                        default: break
+                        }
+                    }
                 }
             }
         } catch {
