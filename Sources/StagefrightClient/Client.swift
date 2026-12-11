@@ -7,6 +7,8 @@ struct ClientError: Codable {
 }
 
 struct ClientReply: Encodable {
+    private(set) var bindings: [BindingSummary]?
+    private(set) var nextCursor: String?
     let id: UUID?
     let state: RequestState?
     let completion: RequestCompletion?
@@ -18,6 +20,16 @@ struct ClientReply: Encodable {
         state = result.state
         completion = receipt == nil ? result.completion : nil
         self.receipt = receipt
+        error = nil
+    }
+
+    init(_ page: BindingPage) {
+        bindings = page.bindings
+        nextCursor = page.nextCursor
+        id = nil
+        state = nil
+        completion = nil
+        receipt = nil
         error = nil
     }
 
@@ -65,17 +77,29 @@ struct Client {
         )), receipt: token)
     }
 
+    func listBindings(after cursor: String?) -> ClientReply {
+        reply(to: .listBindings(after: cursor))
+    }
+
     func result(receipt: String) -> ClientReply {
         reply(to: .result(receipt: receipt))
     }
 
     private func reply(to request: IPCRequest, receipt: String? = nil) -> ClientReply {
         do {
-            switch try send(request) {
-            case .success(let result):
+            switch (request, try send(request)) {
+            case (.listBindings, .catalog(let page)):
+                return ClientReply(page)
+            case (.submit, .success(let result)), (.result, .success(let result)):
                 return ClientReply(result, receipt: receipt)
-            case .failure(let failure):
+            case (.listBindings, .failure(let failure)) where failure.code == .malformedRequest
+                    && failure.message == "Only submit and result are supported.":
+                return ClientReply(error: ClientError(code: "unsupportedMethod",
+                                                      message: "Open the updated Stagefright app to discover bindings."))
+            case (_, .failure(let failure)):
                 return ClientReply(error: ClientError(code: failure.code.rawValue, message: failure.message), receipt: receipt)
+            case (.listBindings, .success), (.submit, .catalog), (.result, .catalog):
+                return ClientReply(error: ClientError(code: "invalidResponse", message: "Unexpected Stagefright reply."), receipt: receipt)
             }
         } catch SocketTransportError.invalidFrameSize {
             return ClientReply(error: ClientError(

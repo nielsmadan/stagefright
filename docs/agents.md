@@ -38,6 +38,12 @@ env_vars = ["CODEX_HOME"]
 
 In another stdio host, set the same absolute command and argument. If the app runs with a separate `STAGEFRIGHT_STATE_DIR`, set only that path in the server's environment so the helper reaches the same socket. Do not add binding tokens to the host's MCP configuration or use an HTTP URL.
 
+Call the read-only `list_bindings` tool with `{}` to discover available credentials by purpose. Each entry contains the binding ID accepted by `submit`, the executable’s filename, and its user-written description. Several bindings can share the same command. Existing bindings without a description return an empty string. Descriptions are guidance from the person who configured the binding. Stagefright does not verify provider scopes. If the reply contains `nextCursor`, pass it as `cursor` to read the next page.
+
+```json
+{"bindings":[{"binding":"gh-work","command":"gh","description":"Can open pull requests in work repositories."}]}
+```
+
 The `submit` tool takes `binding`, an array named `arguments`, an absolute `directory`, a `reason`, and an optional `receipt`. Save the receipt from its response. The `result` tool takes only that receipt. Callers on hosts other than Codex should look it up when they need the outcome. The helper uses newline-delimited UTF-8 JSON-RPC on stdio, advertises only tools, and does not require the MCP Tasks extension. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
 ## Codex notices

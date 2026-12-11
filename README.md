@@ -11,7 +11,7 @@ just build
 open build/Stagefright.app
 ```
 
-Open **Settings → Bindings**, choose the Cloudflare or GitHub preset, select the installed executable, and enter its token. For a mise install, use the path from `mise which cf` or `mise which gh`. Avoid wrappers or shims that depend on your shell’s PATH. For a script-based `cf` install, check that its interpreter is available to Stagefright. The Cloudflare preset uses `CLOUDFLARE_API_TOKEN` and the GitHub preset uses `GH_TOKEN`. You can create named bindings for different accounts or programs. Only the app manages these Keychain entries. [Credential and process boundaries](docs/execution.md)
+Open **Settings → Bindings**, choose the Cloudflare or GitHub preset, select the installed executable, and enter its token and an agent-visible description of what it can do. Agents can discover available binding IDs and descriptions with the MCP tool `list_bindings`. For a mise install, use the path from `mise which cf` or `mise which gh`. Avoid wrappers or shims that depend on your shell’s PATH. For a script-based `cf` install, check that its interpreter is available to Stagefright. The Cloudflare preset uses `CLOUDFLARE_API_TOKEN` and the GitHub preset uses `GH_TOKEN`. You can create named bindings for different accounts or programs. Only the app manages these Keychain entries. [Credential and process boundaries](docs/execution.md)
 
 ## Try a request
 

@@ -200,7 +200,8 @@ func replacementChecksDelimiterBytesInsideGraphemeClusters(token: String) {
         printf 'unrelated:\377\n' >&2
         """#)
     try fixture.broker.saveBinding(
-        id: fixture.bindingID, executable: command, environmentVariable: fixture.variable, token: "A\u{FFFD}B"
+        id: fixture.bindingID, executable: command, environmentVariable: fixture.variable, token: "A\u{FFFD}B",
+        description: "Output redaction fixture"
     )
     let (request, receipt) = try fixture.submit()
     _ = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(request.id)))

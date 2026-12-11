@@ -43,7 +43,13 @@ func mcpProvidesDurableReceiptsAndAcceptsOnlyHostThreadMetadata() throws {
     #expect(initialized["protocolVersion"] as? String == "2025-06-18")
     let list = try response(&server, "tools/list")
     let tools = try #require(list["tools"] as? [[String: Any]])
-    #expect(tools.compactMap { $0["name"] as? String } == ["submit", "result"])
+    #expect(tools.compactMap { $0["name"] as? String } == ["submit", "result", "list_bindings"])
+
+    let catalog = try response(&server, "tools/call", params: ["name": "list_bindings"])
+    let page = try structured(catalog)
+    #expect(page["bindings"] as? [[String: String]] == [
+        ["binding": "fixture", "command": "echo", "description": ""],
+    ])
 
     let argv = ["", "cafe\u{301}", "line\nbreak", "--"]
     let token = try RequestReceipt.generate()
@@ -163,4 +169,13 @@ private func response(_ server: inout MCPServer, _ method: String, params: [Stri
 
 private func structured(_ response: [String: Any]) throws -> [String: Any] {
     try #require(response["structuredContent"] as? [String: Any])
+}
+
+@Test func discoveryAgainstAnOlderAppExplainsHowToUpgrade() {
+    let client = Client { _ in
+        .failure(IPCFailure(code: .malformedRequest, message: "Only submit and result are supported."))
+    }
+    let reply = client.listBindings(after: nil)
+    #expect(reply.error?.code == "unsupportedMethod")
+    #expect(reply.error?.message == "Open the updated Stagefright app to discover bindings.")
 }

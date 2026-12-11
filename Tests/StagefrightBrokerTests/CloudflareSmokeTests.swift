@@ -20,7 +20,8 @@ func realCloudflareClientUsesItsApprovedTokenAgainstLoopback() async throws {
     defer { fixture.remove() }
     let preset = BindingPreset.cf
     try fixture.broker.saveBinding(
-        id: preset.id, executable: executable, environmentVariable: preset.environmentVariable, token: stub.token
+        id: preset.id, executable: executable, environmentVariable: preset.environmentVariable, token: stub.token,
+        description: "Cloudflare loopback fixture"
     )
     let (versionRequest, _) = try fixture.submit(binding: preset.id, arguments: ["--version"])
     let version = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(versionRequest.id)))

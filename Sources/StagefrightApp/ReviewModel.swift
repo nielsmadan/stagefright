@@ -32,7 +32,7 @@ struct DenialReasonEditor {
 final class ReviewModel {
     private(set) var runtime: StagefrightRuntime?
     private(set) var queue: [RequestRecord] = []
-    private(set) var bindings: [BindingVersion] = []
+    private(set) var bindings: [ConfiguredBinding] = []
     private(set) var selection = ReviewSelection()
     private(set) var latestActivity: RequestRecord?
     private(set) var startupError: String?
@@ -178,7 +178,7 @@ final class ReviewModel {
     func refreshBindings() {
         guard let runtime else { return }
         do {
-            bindings = try runtime.store.bindings()
+            bindings = try runtime.store.configuredBindings()
             settingsError = nil
         } catch {
             settingsError = error.localizedDescription

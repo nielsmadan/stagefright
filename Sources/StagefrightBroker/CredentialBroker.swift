@@ -108,21 +108,38 @@ public final class CredentialBroker: Sendable {
         id: String,
         executable: String,
         environmentVariable: String,
-        token: String? = nil
+        token: String? = nil,
+        description: String? = nil,
+        editing original: ConfiguredBinding? = nil
     ) throws -> BindingVersion {
+        if let description { try BindingSummary.validateDescription(description) }
+        if let original, original.id == id, let description, description != original.description, token == nil,
+           original.version.definition.executable.utf8.elementsEqual(executable.utf8),
+           original.version.definition.credential.environmentVariable == environmentVariable {
+            try store.setDescription(description, for: original.version)
+            return original.version
+        }
         let checked = try CheckedExecutable(executable)
         try Self.validateEnvironmentVariable(environmentVariable)
         return try bindingsAndLaunch.withLock { _ in
             let current = try store.binding(id)
-            let secret = try token ?? current.flatMap { try credentials.token(account: $0.definition.credential.keychainAccount) }
-            guard let secret else { throw CredentialBrokerError.credentialRequired }
-            try Self.validateToken(secret)
+            if let original, original.version != current {
+                throw RequestStoreError.invalidBinding("The binding changed. Reopen it before saving.")
+            }
             try checked.verifyPath()
             if token == nil, let current,
                current.definition.executable.utf8.elementsEqual(executable.utf8),
                current.definition.executableSHA256 == checked.sha256,
                current.definition.credential.environmentVariable == environmentVariable {
+                if let description { try store.setDescription(description, for: current) }
                 return current
+            }
+
+            let secret = try token ?? current.flatMap { try credentials.token(account: $0.definition.credential.keychainAccount) }
+            guard let secret else { throw CredentialBrokerError.credentialRequired }
+            try Self.validateToken(secret)
+            if current == nil, description == nil {
+                throw RequestStoreError.invalidBinding("Enter a description visible to agents.")
             }
 
             let account = UUID().uuidString
@@ -134,7 +151,7 @@ public final class CredentialBroker: Sendable {
                     executable: executable,
                     executableSHA256: checked.sha256,
                     credential: CredentialBinding(keychainAccount: account, environmentVariable: environmentVariable)
-                ))
+                ), description: description)
             } catch {
                 try? credentials.remove(account: account)
                 throw error

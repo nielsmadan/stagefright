@@ -26,13 +26,15 @@ public final class RequestStore: Sendable {
     }
 
     @discardableResult
-    public func saveBinding(_ binding: BindingDefinition) throws -> BindingVersion {
+    public func saveBinding(_ binding: BindingDefinition, description: String? = nil) throws -> BindingVersion {
         try validate(binding)
+        if let description { try BindingSummary.validateDescription(description) }
         let definition = try JSONEncoder().encode(binding)
         let (version, changed) = try database.withLock { database in
             try database.transaction {
                 if let current = try Self.activeBinding(binding.id, in: database), current.definition == binding {
-                    return (current, false)
+                    let changed = try Self.updateDescription(description, id: binding.id, in: database)
+                    return (current, changed)
                 }
 
                 let revision = try database.read(
@@ -50,6 +52,7 @@ public final class RequestStore: Sendable {
                     """,
                     [.text(binding.id), .integer(Int64(revision))]
                 )
+                _ = try Self.updateDescription(description, id: binding.id, in: database)
                 return (BindingVersion(definition: binding, revision: revision), true)
             }
         }
@@ -67,6 +70,50 @@ public final class RequestStore: Sendable {
         try database.withLock { database in
             try database.read(Self.activeBindingsSQL + " ORDER BY active_bindings.id", [], Self.decodeBinding)
         }
+    }
+
+    public func configuredBindings() throws -> [ConfiguredBinding] {
+        try database.withLock { database in
+            try database.read(Self.activeBindingsSQL + " ORDER BY active_bindings.id", [], Self.decodeConfiguredBinding)
+        }
+    }
+
+    public func bindingPage(after cursor: String?) throws -> BindingPage {
+        if let cursor, !validBindingID(cursor) { throw RequestStoreError.invalidRequest("Invalid binding cursor.") }
+        let pageSize = 16
+        let rows = try database.withLock { database in
+            try database.read(Self.activeBindingsSQL + " WHERE active_bindings.id > ? ORDER BY active_bindings.id LIMIT ?",
+                              [.text(cursor ?? ""), .integer(Int64(pageSize + 1))], Self.decodeConfiguredBinding)
+        }
+        let summaries = rows.prefix(pageSize).map { binding in
+            BindingSummary(binding: binding.id, command: URL(fileURLWithPath: binding.version.definition.executable).lastPathComponent,
+                           description: binding.description)
+        }
+        return BindingPage(bindings: summaries, nextCursor: rows.count > summaries.count ? summaries.last?.binding : nil)
+    }
+
+    public func setDescription(_ description: String, for version: BindingVersion) throws {
+        try BindingSummary.validateDescription(description)
+        let changed = try database.withLock { database in
+            try database.transaction {
+                guard try Self.activeBinding(version.id, in: database) == version else {
+                    throw RequestStoreError.invalidBinding("The binding changed. Reopen it before editing its description.")
+                }
+                return try Self.updateDescription(description, id: version.id, in: database)
+            }
+        }
+        if changed { onChange(.bindingsChanged) }
+    }
+
+    private static func updateDescription(_ description: String?, id: String, in database: SQLiteDatabase) throws -> Bool {
+        guard let description else { return false }
+        return try database.write("UPDATE active_bindings SET description = ? WHERE id = ? AND description != ?",
+                                  [.text(description), .text(id), .text(description)]) == 1
+    }
+
+    private static func decodeConfiguredBinding(_ row: SQLiteRow) throws -> ConfiguredBinding {
+        guard let description = row.text(2) else { throw RequestStoreError.corruptStorage }
+        return ConfiguredBinding(version: try decodeBinding(row), description: description)
     }
 
     @discardableResult
@@ -385,7 +432,7 @@ public final class RequestStore: Sendable {
     }
 
     private static let activeBindingsSQL = """
-        SELECT active_bindings.revision, definition FROM active_bindings
+        SELECT active_bindings.revision, definition, description FROM active_bindings
         JOIN binding_versions USING (id, revision)
         """
 
@@ -533,12 +580,18 @@ public final class RequestStore: Sendable {
                 try createCodexNotices(database)
             case 2:
                 try createCodexNotices(database)
-            case 3:
+            case 3, 4:
                 break
             case .some(let version):
                 throw RequestStoreError.unsupportedSchema(version)
             case nil:
                 throw RequestStoreError.corruptStorage
+            }
+            if version != 4 {
+                try database.execute("""
+                    ALTER TABLE active_bindings ADD COLUMN description TEXT NOT NULL DEFAULT '';
+                    PRAGMA user_version=4;
+                    """)
             }
         }
     }
@@ -604,6 +657,14 @@ private struct StoredSubmission: Codable {
             && codexEnvironment == request.codexEnvironment
             && arguments.count == request.arguments.count
             && zip(arguments, request.arguments).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+    }
+}
+
+extension BindingSummary {
+    public static func validateDescription(_ description: String) throws {
+        guard validText(description, limit: 2048) else {
+            throw RequestStoreError.invalidBinding("Enter an agent-visible description within 2 KiB.")
+        }
     }
 }
 

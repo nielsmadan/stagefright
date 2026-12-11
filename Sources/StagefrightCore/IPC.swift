@@ -5,6 +5,7 @@ public enum IPCRequest: Codable, Equatable, Sendable {
 
     case submit(SubmitRequest)
     case result(receipt: String)
+    case listBindings(after: String?)
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: IPCKey.self)
@@ -18,11 +19,14 @@ public enum IPCRequest: Codable, Equatable, Sendable {
                 try checkFields(context, allowed: ["home", "codexHome"])
             }
             self = .submit(try SubmitRequest(from: decoder))
+        case "list_bindings":
+            try checkFields(fields, allowed: ["version", "method", "cursor"])
+            self = .listBindings(after: try fields.decodeIfPresent(String.self, forKey: "cursor"))
         case "result":
             try checkFields(fields, allowed: ["version", "method", "receipt"])
             self = .result(receipt: try fields.decode(String.self, forKey: "receipt"))
         default:
-            throw IPCFailure(code: .malformedRequest, message: "Only submit and result are supported.")
+            throw IPCFailure(code: .malformedRequest, message: "Unknown Stagefright IPC method.")
         }
     }
 
@@ -39,6 +43,9 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             try fields.encode(request.receipt, forKey: "receipt")
             try fields.encodeIfPresent(request.codexThreadID, forKey: "codexThreadId")
             try fields.encodeIfPresent(request.codexEnvironment, forKey: "codexEnvironment")
+        case .listBindings(let cursor):
+            try fields.encode("list_bindings", forKey: "method")
+            try fields.encodeIfPresent(cursor, forKey: "cursor")
         case .result(let receipt):
             try fields.encode("result", forKey: "method")
             try fields.encode(receipt, forKey: "receipt")
@@ -48,19 +55,22 @@ public enum IPCRequest: Codable, Equatable, Sendable {
 
 public enum IPCResponse: Codable, Equatable, Sendable {
     case success(RequestResult)
+    case catalog(BindingPage)
     case failure(IPCFailure)
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: IPCKey.self)
         try checkVersion(fields)
-        try checkFields(fields, allowed: ["version", "result", "error"])
-        switch (fields.contains("result"), fields.contains("error")) {
-        case (true, false):
+        try checkFields(fields, allowed: ["version", "result", "catalog", "error"])
+        switch (fields.contains("result"), fields.contains("catalog"), fields.contains("error")) {
+        case (true, false, false):
             self = .success(try fields.decode(RequestResult.self, forKey: "result"))
-        case (false, true):
+        case (false, true, false):
+            self = .catalog(try fields.decode(BindingPage.self, forKey: "catalog"))
+        case (false, false, true):
             self = .failure(try fields.decode(IPCFailure.self, forKey: "error"))
         default:
-            throw IPCFailure(code: .malformedRequest, message: "Expected exactly one result or error.")
+            throw IPCFailure(code: .malformedRequest, message: "Expected exactly one result, catalog or error.")
         }
     }
 
@@ -68,6 +78,7 @@ public enum IPCResponse: Codable, Equatable, Sendable {
         var fields = encoder.container(keyedBy: IPCKey.self)
         try fields.encode(IPCRequest.protocolVersion, forKey: "version")
         switch self {
+        case .catalog(let page): try fields.encode(page, forKey: "catalog")
         case .success(let result): try fields.encode(result, forKey: "result")
         case .failure(let failure): try fields.encode(failure, forKey: "error")
         }
@@ -106,6 +117,7 @@ public struct RequestService: Sendable {
     public func handle(_ request: IPCRequest) -> IPCResponse {
         do {
             switch request {
+            case .listBindings(let cursor): return .catalog(try store.bindingPage(after: cursor))
             case .submit(let submission):
                 return .success(try submit(submission))
             case .result(let receipt):

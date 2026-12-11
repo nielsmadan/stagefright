@@ -30,11 +30,11 @@ private struct BindingSettings: View {
     let model: ReviewModel
     @State private var selectedID: String?
     @State private var editor: BindingEditor.Mode?
-    @State private var removal: BindingVersion?
+    @State private var removal: ConfiguredBinding?
     @State private var working = false
     @State private var error: String?
 
-    private var selected: BindingVersion? { model.bindings.first { $0.id == selectedID } }
+    private var selected: ConfiguredBinding? { model.bindings.first { $0.id == selectedID } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -47,11 +47,16 @@ private struct BindingSettings: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             Text(binding.id).font(.system(.body, design: .monospaced, weight: .semibold))
-                            Text(binding.definition.credential.environmentVariable)
+                            Text(binding.version.definition.credential.environmentVariable)
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
-                        Text(ReviewText.literal(binding.definition.executable))
+                        if binding.description.isEmpty {
+                            Text("No description for agents").foregroundStyle(.secondary)
+                        } else {
+                            Text(binding.description).lineLimit(2)
+                        }
+                        Text(ReviewText.literal(binding.version.definition.executable))
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -141,7 +146,7 @@ private struct BindingSettings: View {
 private struct BindingEditor: View {
     enum Mode: Identifiable {
         case new
-        case edit(BindingVersion)
+        case edit(ConfiguredBinding)
 
         var id: String {
             switch self {
@@ -173,6 +178,7 @@ private struct BindingEditor: View {
     @State private var template: Template = .custom
     @State private var name: String
     @State private var executable: String
+    @State private var agentDescription: String
     @State private var variable: String
     @State private var token = ""
     @State private var error: String?
@@ -180,14 +186,31 @@ private struct BindingEditor: View {
 
     private var isNew: Bool { if case .new = mode { true } else { false } }
 
+    private var trimmedDescription: String { agentDescription.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var allowsEmptyDescription: Bool {
+        if case .edit(let original) = mode { return original.description.isEmpty }
+        return false
+    }
+
+    private var canSave: Bool {
+        !saving && !name.isEmpty && !executable.isEmpty && !variable.isEmpty
+            && (!isNew || !token.isEmpty) && (allowsEmptyDescription || !trimmedDescription.isEmpty)
+    }
+
     init(mode: Mode, runtime: StagefrightRuntime, didSave: @escaping (BindingVersion) -> Void, cancel: @escaping () -> Void) {
         self.mode = mode
         self.runtime = runtime
         self.didSave = didSave
         self.cancel = cancel
         let binding: BindingDefinition?
-        if case .edit(let revision) = mode { binding = revision.definition }
-        else { binding = nil }
+        if case .edit(let configured) = mode {
+            binding = configured.version.definition
+            _agentDescription = State(initialValue: configured.description)
+        } else {
+            binding = nil
+            _agentDescription = State(initialValue: "")
+        }
         _name = State(initialValue: binding?.id ?? "")
         _executable = State(initialValue: binding?.executable ?? "")
         _variable = State(initialValue: binding?.credential.environmentVariable ?? "")
@@ -213,6 +236,9 @@ private struct BindingEditor: View {
                 }
                 TextField("Binding ID", text: $name, prompt: Text("e.g. gh or deploy"))
                     .disabled(!isNew)
+                TextField("Description visible to agents", text: $agentDescription,
+                          prompt: Text(isNew ? "Required, e.g. can manage issues in work repositories" : "What can this credential do?"), axis: .vertical)
+                    .lineLimit(2...4)
                 LabeledContent("Executable") {
                     TextField("Absolute path", text: $executable, prompt: Text("/path/to/executable"))
                         .labelsHidden()
@@ -236,7 +262,7 @@ private struct BindingEditor: View {
                     .disabled(saving)
                 Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(saving || name.isEmpty || executable.isEmpty || variable.isEmpty || (isNew && token.isEmpty))
+                    .disabled(!canSave)
             }
         }
         .interactiveDismissDisabled(saving)
@@ -260,6 +286,8 @@ private struct BindingEditor: View {
 
     private func save() {
         let (runtime, name, executable, variable, token, isNew) = (runtime, name, executable, variable, token, isNew)
+        let description = trimmedDescription
+        let original: ConfiguredBinding? = if case .edit(let binding) = mode { binding } else { nil }
         saving = true
         error = nil
         Task {
@@ -268,7 +296,8 @@ private struct BindingEditor: View {
                 let result = try await Task.detached(priority: .userInitiated) {
                     if isNew, try runtime.store.binding(name) != nil { throw EditorError.alreadyExists }
                     return try runtime.broker.saveBinding(
-                        id: name, executable: executable, environmentVariable: variable, token: token.isEmpty ? nil : token
+                        id: name, executable: executable, environmentVariable: variable, token: token.isEmpty ? nil : token,
+                        description: description.isEmpty ? nil : description, editing: original
                     )
                 }.value
                 self.token = ""

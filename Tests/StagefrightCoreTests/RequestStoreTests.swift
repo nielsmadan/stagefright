@@ -466,3 +466,57 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
     #expect(stored.stdoutTruncated)
     #expect(stored.stderr == "detail")
 }
+
+@Test func migratedDescriptionsStaySeparateFromPendingRequestsAndCredentialRevisions() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let version: BindingVersion
+    let snapshot: RequestSnapshot
+    do {
+        let store = try fixture.store()
+        version = try store.saveBinding(sampleBinding())
+        let pending = try store.submit(sampleSubmission(), workingDirectoryIdentity: sampleDirectoryIdentity)
+        snapshot = try store.reviewed(pending.id)
+        let database = try SQLiteDatabase.open(url: fixture.paths.database) { _ in }
+        try database.execute("ALTER TABLE active_bindings DROP COLUMN description; PRAGMA user_version=3;")
+    }
+    let store = try fixture.store()
+    #expect(try store.bindingPage(after: nil).bindings.map(\.description) == [""])
+    try store.setDescription("Can list work projects", for: version)
+    #expect(try store.bindingPage(after: nil).bindings.map(\.description) == ["Can list work projects"])
+    #expect(try store.approve(snapshot))
+    #expect(try store.claim(snapshot)?.request.binding == version)
+    #expect(try store.removeBinding(version.id))
+    #expect(try store.bindingPage(after: nil).bindings.isEmpty)
+    #expect(throws: RequestStoreError.invalidBinding("The binding changed. Reopen it before editing its description.")) {
+        try store.setDescription("stale", for: version)
+    }
+}
+
+@Test func catalogPagesLetAgentsChooseBetweenCredentialsForTheSameCommand() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let store = try fixture.store()
+    let source = sampleBinding()
+    let ids = (10...29).map { "work-\($0)" }
+    for id in ids.reversed() {
+        let binding = BindingDefinition(id: id, executable: source.executable, executableSHA256: source.executableSHA256,
+                                        credential: source.credential)
+        try store.saveBinding(binding, description: "Access for \(id)")
+    }
+    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let server = try UnixSocketServer(socketURL: fixture.paths.socket, handler: service.handle)
+    defer { server.stop() }
+    let client = UnixSocketClient(socketURL: fixture.paths.socket)
+    guard case .catalog(let first) = try client.request(.listBindings(after: nil)),
+          let cursor = first.nextCursor,
+          case .catalog(let last) = try client.request(.listBindings(after: cursor)) else {
+        Issue.record("Expected two binding catalog pages")
+        return
+    }
+    let all = first.bindings + last.bindings
+    #expect(all.map(\.binding) == ids)
+    #expect(all.map(\.description) == ids.map { "Access for \($0)" })
+    #expect(Set(all.map(\.command)) == ["true"])
+    #expect(last.nextCursor == nil)
+}

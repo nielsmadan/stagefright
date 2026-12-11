@@ -44,7 +44,7 @@ struct BrokerFixture {
 
     @discardableResult
     func bind(_ executable: String) throws -> BindingVersion {
-        try broker.saveBinding(id: bindingID, executable: executable, environmentVariable: variable, token: canary)
+        try broker.saveBinding(id: bindingID, executable: executable, environmentVariable: variable, token: canary, description: "Fixture command")
     }
 
     func submit(
@@ -64,6 +64,7 @@ struct BrokerFixture {
         let result = service.handle(.submit(request))
         switch result {
         case .success(let request): return (request, receipt)
+        case .catalog: throw RequestStoreError.corruptStorage
         case .failure(let failure): throw failure
         }
     }

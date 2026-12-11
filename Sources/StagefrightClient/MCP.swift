@@ -128,7 +128,7 @@ struct MCPServer {
             "protocolVersion": selected,
             "serverInfo": ["name": "stagefright", "version": "1.0.0"],
             "capabilities": ["tools": ["listChanged": false]],
-            "instructions": "Submit sends exact arguments for local human review and returns immediately. Keep the receipt private and use result with it to retrieve the current state or completed output.",
+            "instructions": "Use list_bindings to discover available binding IDs and their descriptions. Submit sends exact arguments for local human review and returns immediately. Keep the receipt private and use result with it to retrieve the current state or completed output.",
         ], id: id)
     }
 
@@ -140,6 +140,11 @@ struct MCPServer {
         }
         let reply: ClientReply
         switch name {
+        case "list_bindings":
+            guard only(arguments, keys: ["cursor"]), arguments["cursor"] == nil || arguments["cursor"] is String else {
+                return rpcError(-32602, "Supply only the optional binding cursor.", id: id)
+            }
+            reply = client.listBindings(after: arguments["cursor"] as? String)
         case "submit":
             guard only(arguments, keys: ["binding", "arguments", "directory", "reason", "receipt"]),
                   let binding = arguments["binding"] as? String,
@@ -214,6 +219,15 @@ struct MCPServer {
             "inputSchema": [
                 "type": "object", "additionalProperties": false,
                 "required": ["receipt"], "properties": ["receipt": receiptSchema],
+            ] as [String: Any],
+            "annotations": ["readOnlyHint": true],
+        ],
+        [
+            "name": "list_bindings",
+            "description": "List active binding IDs, command names, and user-written permission descriptions. Use the binding ID with submit. If nextCursor is returned, pass it as cursor for the next page.",
+            "inputSchema": [
+                "type": "object", "additionalProperties": false,
+                "properties": ["cursor": ["type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"]],
             ] as [String: Any],
             "annotations": ["readOnlyHint": true],
         ],

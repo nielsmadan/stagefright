@@ -2,7 +2,7 @@
 
 Run `just build` with the macOS 26 SDK or newer and open `build/Stagefright.app` on macOS 15 or later. You can copy the app to Applications and run it without the SwiftPM build directory. The app bundle contains the `stagefright` helper at `Contents/Helpers/stagefright` and the SwiftPM resource bundles under `Contents/Resources`. Builds are signed ad hoc by default. To use a local signing identity, set `STAGEFRIGHT_SIGN_IDENTITY` before building. `just build release` selects the release configuration.
 
-Open Settings to add a binding. The GitHub CLI and Cloudflare CLI presets fill in the binding ID and credential variable. Choose or enter the absolute executable path, including a script if desired, and enter the token. On an edit, leave the replacement token blank to keep the existing token. [Binding revisions and Keychain behavior](execution.md)
+Open Settings to add a binding. The GitHub CLI and Cloudflare CLI presets fill in the binding ID and credential variable. Choose or enter the absolute executable path, including a script if desired, enter the token, and describe its permissions for agents. Existing bindings can keep their empty description when rotating a token. On an edit, leave the replacement token blank to keep the existing token. [Binding revisions and Keychain behavior](execution.md)
 
 Settings → Agents registers the packaged MCP helper in Codex or Claude Code, directly or through an existing global Loadout source. If you move the app after registering it, update the registration to point at the new location. The CLI works as soon as the app and a binding are ready. [Submitting with the CLI or MCP](agents.md)
 
@@ -31,7 +31,7 @@ security unlock-keychain -p stagefright-test-only "$sf_test/qa.keychain-db"
 STAGEFRIGHT_QA=1 STAGEFRIGHT_STATE_DIR="$sf_test" build/Stagefright.app/Contents/MacOS/StagefrightApp
 ```
 
-In Settings add a binding for `/bin/echo`, with credential variable `STAGEFRIGHT_TEST_TOKEN` and a synthetic token. Point the submitting process at the same `STAGEFRIGHT_STATE_DIR`. Quit the test instance before deleting `"$sf_test/qa.keychain-db"` with `security delete-keychain`. Remove the disposable directory once finished.
+In Settings add a binding for `/bin/echo`, with credential variable `STAGEFRIGHT_TEST_TOKEN`, description “Prints fixture arguments,” and a synthetic token. Point the submitting process at the same `STAGEFRIGHT_STATE_DIR`. Quit the test instance before deleting `"$sf_test/qa.keychain-db"` with `security delete-keychain`. Remove the disposable directory once finished.
 
 ## In-process integration
 

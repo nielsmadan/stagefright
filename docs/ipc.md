@@ -1,6 +1,6 @@
 # Stagefright local IPC v1
 
-The app and CLI share `IPCRequest`, `IPCResponse` and the payload types in `StagefrightCore`. The app serves only `submit` and `result`. Approval, denial, execution, scoring and settings stay in-process.
+The app and CLI share `IPCRequest`, `IPCResponse` and the payload types in `StagefrightCore`. The app serves `submit`, `result` and `list_bindings`. Approval, denial, execution, scoring and settings stay in-process.
 
 ## Transport
 
@@ -36,11 +36,13 @@ Generate and retain the receipt before the first attempt with `RequestReceipt.ge
 }
 ```
 
-Result lookup accepts the receipt only. A UUID is a display identifier, not a credential. An unknown or malformed receipt yields `requestNotFound`. Both methods reject extra fields and require integer version 1. Submit requires a binding ID, an absolute working directory, a nonblank reason and at most 256 NUL-free arguments totalling at most 64 KiB before JSON encoding.
+Result lookup accepts the receipt only. A UUID is a display identifier, not a credential. An unknown or malformed receipt yields `requestNotFound`. All methods reject extra fields and require integer version 1. Submit requires a binding ID, an absolute working directory, a nonblank reason and at most 256 NUL-free arguments totalling at most 64 KiB before JSON encoding.
 
 ## Responses
 
-A successful response uses the same shape for both methods.
+For discovery, send `{"version":1,"method":"list_bindings"}`. The response contains a `catalog` object with up to 16 active bindings sorted by ID. Each entry has `binding`, `command` (the executable basename), and `description`. Pass an optional `cursor` containing the preceding page’s `nextCursor` to continue. Changes to descriptions take effect immediately and preserve the credential revision. Discovery requires an app that supports this method. Opening an existing database migrates it to schema 4. Earlier app versions cannot open the migrated database.
+
+Successful submit and result responses share this shape.
 
 ```json
 {

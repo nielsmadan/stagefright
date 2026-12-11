@@ -43,6 +43,22 @@ import Testing
     #expect(try store.result(receipt: submission.receipt).completion == .denied(reason: denial))
 }
 
+@Test func socketCatalogReturnsOnlyThePublicBindingFields() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let store = try fixture.store()
+    try store.saveBinding(sampleBinding(), description: "Synthetic permission scope")
+    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let server = try UnixSocketServer(socketURL: fixture.paths.socket, handler: service.handle)
+    defer { server.stop() }
+    let data = try exchange(#"{"version":1,"method":"list_bindings"}"#, socket: fixture.paths.socket)
+    let object = try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    let expected: NSDictionary = ["version": 1, "catalog": ["bindings": [
+        ["binding": "demo", "command": "true", "description": "Synthetic permission scope"],
+    ]]]
+    #expect(object == expected)
+}
+
 @Test func socketRejectsUnsupportedMethodsFieldsTypesAndVersions() throws {
     let fixture = try TestFixture()
     defer { fixture.remove() }
@@ -51,6 +67,8 @@ import Testing
     let server = try UnixSocketServer(socketURL: fixture.paths.socket, handler: service.handle)
     defer { server.stop() }
     let frames: [(String, IPCFailure.Code)] = [
+        (#"{"version":1,"method":"list_bindings","extra":false}"#, .malformedRequest),
+        (#"{"version":1,"method":"list_bindings","cursor":"bad cursor"}"#, .invalidRequest),
         (#"{"version":1,"method":"approve","receipt":"unused"}"#, .malformedRequest),
         (#"{"version":1,"method":"result","receipt":"unused","id":"extra"}"#, .malformedRequest),
         (#"{"version":1,"method":"result","receipt":23}"#, .malformedRequest),

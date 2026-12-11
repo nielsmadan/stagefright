@@ -199,7 +199,7 @@ struct RuntimeFixture {
         try Data(script.utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         try runtime.broker.saveBinding(id: "fixture", executable: file.path, environmentVariable: "FIXTURE_TOKEN",
-                                       token: "synthetic-token-for-app-tests")
+                                       token: "synthetic-token-for-app-tests", description: "Local runtime fixture")
     }
 
     func submit(_ argument: String, directory: String? = nil) throws -> (result: RequestResult, receipt: String) {
@@ -214,6 +214,7 @@ struct RuntimeFixture {
     private func call(_ request: IPCRequest) throws -> RequestResult {
         switch try client.request(request) {
         case .success(let result): return result
+        case .catalog: throw RequestStoreError.corruptStorage
         case .failure(let failure): throw failure
         }
     }

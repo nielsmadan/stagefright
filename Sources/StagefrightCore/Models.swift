@@ -81,6 +81,23 @@ public struct BindingVersion: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct ConfiguredBinding: Identifiable, Sendable {
+    public let version: BindingVersion
+    public let description: String
+    public var id: String { version.id }
+}
+
+public struct BindingSummary: Codable, Equatable, Sendable {
+    public let binding: String
+    public let command: String
+    public let description: String
+}
+
+public struct BindingPage: Codable, Equatable, Sendable {
+    public let bindings: [BindingSummary]
+    public let nextCursor: String?
+}
+
 public struct SubmitRequest: Codable, Equatable, Sendable {
     public let binding: String
     public let arguments: [String]

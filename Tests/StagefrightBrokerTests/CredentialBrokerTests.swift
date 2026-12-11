@@ -256,3 +256,44 @@ private func isolatedKeychain(in directory: URL, name: String) throws -> SecKeyc
     try #require(status == errSecSuccess)
     return try #require(keychain)
 }
+
+@Test func missingDescriptionRejectsNewBindingsAndInvalidEditsPreserveTheActiveToken() throws {
+    let fixture = try BrokerFixture()
+    defer { fixture.remove() }
+    #expect(throws: RequestStoreError.invalidBinding("Enter a description visible to agents.")) {
+        try fixture.broker.saveBinding(id: fixture.bindingID, executable: "/usr/bin/true",
+                                       environmentVariable: fixture.variable, token: fixture.canary)
+    }
+    let version = try fixture.bind("/usr/bin/true")
+    #expect(throws: RequestStoreError.invalidBinding("Enter an agent-visible description within 2 KiB.")) {
+        try fixture.broker.saveBinding(id: fixture.bindingID, executable: "/usr/bin/false",
+                                       environmentVariable: fixture.variable, token: "replacement", description: "  ")
+    }
+    #expect(try fixture.store.binding(fixture.bindingID) == version)
+    #expect(try fixture.credentials.token(account: version.definition.credential.keychainAccount) == fixture.canary)
+}
+
+@Test func descriptionEditsPreserveThePinnedExecutableUntilAnExplicitResave() async throws {
+    let fixture = try BrokerFixture()
+    defer { fixture.remove() }
+    let path = try fixture.executable(body: "printf first")
+    let first = try fixture.bind(path)
+    let (pending, _) = try fixture.submit()
+    let original = try #require(try fixture.store.configuredBindings().first)
+    let metadata = try fixture.broker.saveBinding(id: fixture.bindingID, executable: path, environmentVariable: fixture.variable,
+                                                 description: "Updated permission guidance", editing: original)
+    #expect(metadata == first)
+    let result = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(pending.id)))
+    #expect(try execution(from: result).stdout == "first")
+
+    let updated = try #require(try fixture.store.configuredBindings().first)
+    _ = try fixture.executable(body: "printf second")
+    let stillPinned = try fixture.broker.saveBinding(id: fixture.bindingID, executable: path, environmentVariable: fixture.variable,
+                                                    description: "Updated tool and guidance", editing: updated)
+    #expect(stillPinned == first)
+    let pinned = try #require(try fixture.store.configuredBindings().first)
+    let replaced = try fixture.broker.saveBinding(id: fixture.bindingID, executable: path, environmentVariable: fixture.variable,
+                                                 description: "Updated tool and guidance", editing: pinned)
+    #expect(replaced.revision == first.revision + 1)
+    #expect(try fixture.store.bindingPage(after: nil).bindings.map(\.description) == ["Updated tool and guidance"])
+}
