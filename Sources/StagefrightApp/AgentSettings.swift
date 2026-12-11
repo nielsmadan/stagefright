@@ -193,6 +193,17 @@ private struct RegistrationPreview: View {
                 .font(.headline)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    if let entry = plan.serverEntry {
+                        LabeledContent("MCP server", value: entry.name)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Helper and arguments").font(.caption.weight(.semibold))
+                            ForEach(entry.argv.indices, id: \.self) { index in
+                                Text(verbatim: ReviewText.literal(entry.argv[index]))
+                                    .font(.callout.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                        Divider()
+                    }
                     if let removalScope = plan.removalScope { Text(removalScope) }
                     if let scope = plan.scopeNotice { Text(scope) }
                     if let error = plan.summary.error {

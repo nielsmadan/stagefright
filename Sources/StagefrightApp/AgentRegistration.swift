@@ -50,6 +50,24 @@ struct AgentRegistrationPlan: Sendable, Identifiable {
         }
     }
 
+    struct ServerEntry: Equatable {
+        let name: String
+        let argv: [String]
+    }
+
+    var serverEntry: ServerEntry? {
+        guard !removing, let bundle = payload.lifecycle.bundle else { return nil }
+        for case .mcp(let server) in bundle.artifacts {
+            guard case .stdio(let command) = server.transport else { continue }
+            let argv = command.argv.compactMap { argument -> String? in
+                guard case .text(let value) = argument else { return nil }
+                return value
+            }
+            if argv.count == command.argv.count { return ServerEntry(name: server.name, argv: argv) }
+        }
+        return nil
+    }
+
     var sharedScope: Bool {
         if case .loadout(let plan) = payload { return plan.diagnostic?.code == "shared-scope" }
         return false

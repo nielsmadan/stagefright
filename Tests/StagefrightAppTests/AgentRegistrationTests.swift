@@ -21,6 +21,7 @@ func flyrailDirectRegistrationPreservesForeignCodexConfiguration() throws {
     #expect(try registration.options(for: .codex).status == nil)
 
     let plan = try registration.previewInstall(.direct, harness: .codex)
+    #expect(plan.serverEntry == .init(name: "stagefright", argv: [fixture.helper.path, "mcp"]))
     #expect(plan.summary.applicable)
     #expect(plan.summary.changes.map(\.destination.displayString) == [config.path])
     #expect(try String(contentsOf: config, encoding: .utf8) == baseline)
@@ -134,6 +135,7 @@ func flyrailLoadoutRegistrationIsSharedByBothHarnesses(installing: AgentHarness,
     #expect(throws: AgentRegistrationError.self) { try registration.apply(needsApproval) }
     #expect(try String(contentsOf: mcp, encoding: .utf8) == unrelated)
     let plan = try registration.previewInstall(.loadout("local"), harness: installing, acceptSharedScope: true)
+    #expect(plan.serverEntry == .init(name: "stagefright", argv: [fixture.helper.path, "mcp"]))
     #expect(plan.summary.applicable)
     #expect(plan.impact.first?.harnesses.map(\.rawValue).sorted() == ["claude", "codex"])
     #expect(try registration.apply(plan) == "Loadout source updated. Run loadout sync, then restart the agent.")
@@ -201,6 +203,7 @@ func loadoutStatusDetectsAChangedHelperOrProfile(moveApp: Bool) throws {
         #expect(status.problem?.contains("Preview Update") == true)
     }
     let preview = try updated.previewInstall(destination, harness: .claude, acceptSharedScope: true)
+    #expect(preview.serverEntry == .init(name: "stagefright", argv: [helper.path, "mcp"]))
     #expect(preview.summary.changes.map(\.action.rawValue) == ["update"])
     _ = try updated.apply(preview)
     let refreshed = try String(contentsOf: fixture.root.appendingPathComponent("setup/mcp.toml"), encoding: .utf8)
