@@ -17,6 +17,14 @@
         "title": "Assessment in progress"
       },
       {
+        "id": "inbox.retired",
+        "title": "Removed binding"
+      },
+      {
+        "id": "inbox.result",
+        "title": "Latest execution result"
+      },
+      {
         "id": "inbox.opening",
         "title": "Opening"
       },

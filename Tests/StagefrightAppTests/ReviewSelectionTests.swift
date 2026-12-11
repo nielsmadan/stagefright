@@ -65,3 +65,9 @@ import Testing
     #expect(ReviewText.literal(input) == #""a\t\n\r\"\\\u{1B}\u{7F}\u{200B}\u{202E}\u{A0}e\u{301}""#)
     #expect(ReviewText.literal("\u{00E9}") == #""\u{E9}""#)
 }
+
+@Test func commandSummaryPreservesArgumentBoundariesAndMarksOmissions() {
+    let arguments = ["", "a b", "a", "b", "\u{202E}", String(repeating: "z", count: 65), "last"]
+    let prefix = #""gh" "" "a\x20b" "a" "b" "\u{202E}" "#
+    #expect(ReviewText.command(executable: "/opt/tools/gh", arguments: arguments) == prefix + ReviewText.literal(String(repeating: "z", count: 64)) + "… …")
+}

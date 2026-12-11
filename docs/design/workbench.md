@@ -14,7 +14,7 @@ just workbench-list                  # Print the inventory as JSON
 just workbench --check               # Compile and verify IDs and source paths
 ```
 
-Use the **Preview** picker to switch states, and **Appearance** for system, light or dark. In a populated inbox, select either row and scroll the exact arguments. In the denial preview, edit the suggested reason. Closing the draft returns to the inbox. The notification switch exercises a simulated permission result. Changes last for the current scenario.
+Use the **Preview** picker to switch states, and **Appearance** for system, light or dark. In a populated inbox, select either row and scroll the exact arguments. Use `inbox.retired` to see a request whose binding was removed. In `inbox.result`, click the latest result to inspect a failed command. In the denial preview, edit the suggested reason. Closing the draft returns to the inbox. The notification switch exercises a simulated permission result. Changes last for the current scenario.
 
 Each surface in [the inventory](../../design/catalog.json) has a stable ID, source path, runnable state IDs, and outstanding coverage. For example, this prints the source and state IDs for the inbox:
 
@@ -30,7 +30,7 @@ The inbox uses a resizable split view with a 940 × 610 pt default and 760 × 47
 
 [Workbench entry and adapters](../../Sources/StagefrightApp/DesignWorkbench.swift) use [fixed request fixtures](../../Sources/StagefrightCore/WorkbenchFixtures.swift). The build uses a dedicated SwiftPM scratch directory and the STAGEFRIGHT_WORKBENCH flag. The catalog has its own app identity and never starts the production application delegate. It uses no request socket, token store, model provider, or global shortcut registration.
 
-Inbox selection, scrolling, text layout and form controls use the app's own views. Decision buttons are disabled in the disconnected inbox. The denial preview renders the sheet contents independently. Settings previews show the pane contents without the shipping tab bar. Menu-bar behavior, executing decisions, OS permission prompts and other uncovered paths belong to the [packaged-app workflow](../review.md).
+Inbox selection, scrolling, text layout and form controls use the app's own views. The disconnected inbox labels review actions as disabled, including after scrolling to the last argument. The denial preview renders the sheet contents independently. Settings previews show the pane contents without the shipping tab bar. Menu-bar behavior, executing decisions, OS permission prompts and other uncovered paths belong to the [packaged-app workflow](../review.md).
 
 The baseline was inspected at the default size and at 760 pt wide, with light and dark empty states, a long command, a denial draft and permission guidance. Bindings and notifications were compared with packaged-app captures. Live scoring, agent setup and system-level behavior have no visual baseline here.
 
@@ -38,4 +38,4 @@ The baseline was inspected at the default size and at 760 pt wide, with light an
 
 The source baseline for onboarding is `9e5da2de5f814469d71d2468f5c5d69a47cc612f`. The catalog starts with the working-tree changes on top of that revision. The local bundle is `build/Stagefright Design Workbench.app`. No online host or access policy is configured. Builds and captures stay outside Git. There are no retained historical preview URLs.
 
-Once the catalog sources are committed, use `git show <revision>:design/catalog.json` to resolve IDs at that revision and `git log --follow -- Sources/StagefrightApp/ReviewWindow.swift` for the inbox source history. Run the revision's own workbench and locked dependencies in a separate checkout to render it again. A new render is distinct from a capture retained at the time.
+Use `git show <revision>:design/catalog.json` to resolve IDs at that revision and `git log --follow -- Sources/StagefrightApp/ReviewWindow.swift` for the inbox source history. Run the revision's own workbench and locked dependencies in a separate checkout to render it again. A new render is distinct from a capture retained at the time.

@@ -7,6 +7,7 @@ import UserNotifications
 
 private enum SceneID: String, CaseIterable, Decodable {
     case selected = "inbox.selected", long = "inbox.long", assessing = "inbox.assessing"
+    case retired = "inbox.retired", result = "inbox.result"
     case opening = "inbox.opening", empty = "inbox.empty", firstRun = "inbox.first-run", unavailable = "inbox.unavailable"
     case denial = "denial.draft", configured = "bindings.configured", noBindings = "bindings.empty"
     case off = "notifications.off", denied = "notifications.denied", shortcuts = "shortcuts.unregistered"
@@ -168,10 +169,16 @@ private struct ScenarioView: View {
         self.navigate = navigate
         let delegate = StagefrightDelegate()
         delegate.shortcuts = ReviewShortcuts(store: FixtureShortcutStore()) {}
-        let hasQueue = [.selected, .long, .assessing, .denial].contains(id)
-        delegate.model.loadFixture(queue: hasQueue ? WorkbenchFixtures.requests(long: id == .long, assessing: id == .assessing, denial: id == .denial) : [],
-                                   bindings: [.firstRun, .noBindings].contains(id) ? [] : WorkbenchFixtures.bindings,
-                                   error: id == .unavailable ? "The request database could not be opened." : nil)
+        let hasQueue = [.selected, .long, .assessing, .denial, .retired, .result].contains(id)
+        let activity = id == .result ? WorkbenchFixtures.result : nil
+        let examples = hasQueue ? WorkbenchFixtures.requests(long: id == .long, assessing: id == .assessing, denial: id == .denial) : []
+        let bindings = [.firstRun, .noBindings].contains(id) ? [] : WorkbenchFixtures.bindings
+        delegate.model.loadFixture(
+            queue: examples.filter { $0.id != activity?.id },
+            bindings: bindings.filter { id != .retired || $0.id != "gh-work" },
+            error: id == .unavailable ? "The request database could not be opened." : nil,
+            activity: activity
+        )
         _delegate = State(initialValue: delegate)
         let allowed = id != .denied
         _notices = State(initialValue: RequestNotifications(preferences: FixtureDefaults(),
@@ -181,11 +188,11 @@ private struct ScenarioView: View {
 
     @ViewBuilder var body: some View {
         switch id {
-        case .selected, .long, .assessing, .opening, .empty, .firstRun, .unavailable:
+        case .selected, .long, .assessing, .opening, .empty, .firstRun, .unavailable, .retired, .result:
             ReviewWindow(delegate: delegate, showsStartupProgress: id == .opening, openBindingSettings: { navigate(id == .firstRun ? .noBindings : .configured) })
         case .denial:
             if let presentation = delegate.model.selection.presentation, let record = delegate.model.selected {
-                DenialSheet(draft: DenialDraft(presentation: presentation, bindingID: record.request.binding.id,
+                DenialSheet(draft: DenialDraft(presentation: presentation, request: record.request,
                                                suggestedReason: record.score.denialSuggestion ?? ""),
                             model: delegate.model, submit: { _ in navigate(.selected) }, cancel: { navigate(.selected) })
             }

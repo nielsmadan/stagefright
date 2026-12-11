@@ -35,9 +35,10 @@ import Testing
     #expect(try otherCredentials.token(account: account1) == "peer-fixture-token")
     #expect(try credentials.token(account: account2) == replacement)
 
-    let outdated = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(stale.id)))
-    #expect(try execution(from: outdated).termination ==
-        .notStarted(message: CredentialBrokerError.bindingChanged.localizedDescription))
+    await #expect(throws: RequestStoreError.bindingChanged) {
+        try await fixture.broker.approveAndExecute(fixture.reviewed(stale.id))
+    }
+    #expect(try fixture.store.request(stale.id)?.state == .pending)
     let (current, receipt) = try fixture.submit()
     let result = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(current.id)))
     #expect(result.state == .succeeded)
@@ -48,9 +49,10 @@ import Testing
     #expect(try fixture.broker.removeBinding(fixture.bindingID))
     #expect(try fixture.store.bindings().isEmpty)
     #expect(try credentials.token(account: account2) == nil)
-    let old = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(retired.id)))
-    #expect(try execution(from: old).termination ==
-        .notStarted(message: CredentialBrokerError.bindingChanged.localizedDescription))
+    await #expect(throws: RequestStoreError.bindingChanged) {
+        try await fixture.broker.approveAndExecute(fixture.reviewed(retired.id))
+    }
+    #expect(try fixture.store.request(retired.id)?.state == .pending)
 
     for file in [fixture.paths.database, fixture.directory.appendingPathComponent("requests.sqlite3-wal")] {
         let bytes = try Data(contentsOf: file)

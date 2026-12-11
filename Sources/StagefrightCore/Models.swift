@@ -479,6 +479,7 @@ public enum RequestStoreError: Error, Equatable, LocalizedError, Sendable {
     case receiptConflict
     case requestNotFound
     case reviewChanged
+    case bindingChanged
     case unsupportedSchema(Int)
     case corruptStorage
     case storage(code: Int32, message: String)
@@ -496,6 +497,7 @@ public enum RequestStoreError: Error, Equatable, LocalizedError, Sendable {
         case .invalidReceipt: "The receipt must be 64 lowercase hexadecimal characters."
         case .receiptConflict: "The receipt is already assigned to a different submission."
         case .requestNotFound: "No request matches this receipt."
+        case .bindingChanged: "The binding changed or was removed. Ask the agent to resubmit."
         case .reviewChanged: "The request changed after it was shown. Review it again before approving."
         case .unsupportedSchema(let version): "The request database uses unsupported schema \(version)."
         case .corruptStorage: "The request database contains an invalid record."

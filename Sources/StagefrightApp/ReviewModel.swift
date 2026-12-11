@@ -5,7 +5,7 @@ import StagefrightCore
 
 struct DenialDraft: Identifiable {
     let presentation: ReviewSelection.Presentation
-    let bindingID: String
+    let request: RequestSnapshot
     let suggestedReason: String
 
     var id: UUID { presentation.requestID }
@@ -39,6 +39,8 @@ final class ReviewModel {
     private(set) var queueError: String?
     private(set) var settingsError: String?
     private(set) var denialDraft: DenialDraft?
+    private(set) var presentedResult: RequestRecord?
+    private(set) var isPreview = false
     private(set) var scoring: ScoringController?
     private var deciding: Set<UUID> = []
     private var isReviewing = true
@@ -47,7 +49,9 @@ final class ReviewModel {
     var selected: RequestRecord? { queue.first { $0.id == selection.id } }
 
     #if STAGEFRIGHT_WORKBENCH
-    func loadFixture(queue: [RequestRecord], bindings: [ConfiguredBinding], error: String?) {
+    func loadFixture(queue: [RequestRecord], bindings: [ConfiguredBinding], error: String?, activity: RequestRecord? = nil) {
+        isPreview = true
+        latestActivity = activity
         self.queue = queue
         self.bindings = bindings
         startupError = error
@@ -61,6 +65,7 @@ final class ReviewModel {
         self.scoring?.start()
         refreshQueue()
         refreshBindings()
+        refreshActivity()
     }
 
     func startupFailed(_ error: Error) {
@@ -71,26 +76,27 @@ final class ReviewModel {
         switch change {
         case .bindingsChanged:
             refreshBindings()
-        case .stateChanged(let id):
-            do {
-                latestActivity = try runtime?.store.request(id)
-            } catch {
-                actionError = error.localizedDescription
-            }
+        case .stateChanged, .recoveredExecutions:
+            refreshActivity()
             refreshQueue()
-        case .submitted, .scoresChanged, .recoveredExecutions:
+        case .submitted, .scoresChanged:
             refreshQueue()
         }
         scoring?.receive(change)
     }
 
+    private func refreshActivity() {
+        do { latestActivity = try runtime?.store.latestReviewActivity() }
+        catch { actionError = error.localizedDescription }
+    }
+
     func select(_ id: UUID) {
-        guard denialDraft == nil, queue.contains(where: { $0.id == id }) else { return }
+        guard presentedResult == nil, denialDraft == nil, queue.contains(where: { $0.id == id }) else { return }
         selection.select(id)
     }
 
     func moveSelection(by offset: Int) {
-        guard denialDraft == nil, !queue.isEmpty else { return }
+        guard presentedResult == nil, denialDraft == nil, !queue.isEmpty else { return }
         let current = queue.firstIndex { $0.id == selection.id } ?? 0
         select(queue[max(0, min(current + offset, queue.count - 1))].id)
     }
@@ -104,19 +110,48 @@ final class ReviewModel {
     }
 
     func canAct(on presentation: ReviewSelection.Presentation, requiresEnd: Bool = false) -> Bool {
-        isReviewing && runtime != nil && queueError == nil && denialDraft == nil && !deciding.contains(presentation.requestID)
+        isReviewing && runtime != nil && queueError == nil && presentedResult == nil && denialDraft == nil && !deciding.contains(presentation.requestID)
             && selection.canAct(on: presentation, requiresEnd: requiresEnd)
+    }
+
+    func showLatestResult() {
+        guard denialDraft == nil, presentedResult == nil, latestActivity?.state.isTerminal == true else { return }
+        presentedResult = latestActivity
+    }
+
+    func closeResult() { presentedResult = nil }
+
+    func bindingProblem(for request: RequestSnapshot) -> String? {
+        guard settingsError == nil else { return "Stagefright couldn’t verify the active binding." }
+        guard let active = bindings.first(where: { $0.id == request.binding.id }) else {
+            return "This binding was removed."
+        }
+        return active.version == request.binding ? nil : "This binding changed after submission."
+    }
+
+    func canApprove(_ presentation: ReviewSelection.Presentation) -> Bool {
+        guard canAct(on: presentation, requiresEnd: true), let selected else { return false }
+        return bindingProblem(for: selected.request) == nil
+    }
+
+    func denialSuggestion(for record: RequestRecord) -> String? {
+        if settingsError == nil, let problem = bindingProblem(for: record.request) {
+            return problem + " Please resubmit with a current binding."
+        }
+        return record.score.denialSuggestion
     }
 
     func stopReviewing() {
         isReviewing = false
+        closeResult()
         denialDraft = nil
         scoring?.stop()
     }
 
     @discardableResult
     func approve(_ presentation: ReviewSelection.Presentation) -> Task<Void, Never>? {
-        guard let runtime, canAct(on: presentation, requiresEnd: true), let reviewed = selected?.request else { return nil }
+        refreshBindings()
+        guard let runtime, canApprove(presentation), let reviewed = selected?.request else { return nil }
         let id = presentation.requestID
         deciding.insert(id)
         return Task { [weak self] in
@@ -125,6 +160,7 @@ final class ReviewModel {
                 _ = try await runtime.broker.approveAndExecute(reviewed)
                 self?.refreshQueue()
             } catch {
+                self?.refreshBindings()
                 self?.actionError = error.localizedDescription
                 self?.refreshQueue()
             }
@@ -133,12 +169,13 @@ final class ReviewModel {
 
     func prepareDenial(_ presentation: ReviewSelection.Presentation) {
         guard canAct(on: presentation) else { return }
+        refreshBindings()
         refreshQueue()
         guard canAct(on: presentation), let selected else { return }
         denialDraft = DenialDraft(
             presentation: presentation,
-            bindingID: selected.request.binding.id,
-            suggestedReason: selected.score.denialSuggestion ?? ""
+            request: selected.request,
+            suggestedReason: denialSuggestion(for: selected) ?? ""
         )
     }
 

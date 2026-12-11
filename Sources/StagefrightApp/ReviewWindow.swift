@@ -20,7 +20,7 @@ struct ReviewWindow: View {
             ReviewWindowWitness { delegate.registerReviewWindow($0) }
         }
         .background {
-            if isKey && model.denialDraft == nil {
+            if isKey && model.denialDraft == nil && model.presentedResult == nil {
                 Color.clear
                     .frame(width: 0, height: 0)
                     .activeShortcutContext(delegate.shortcuts.review) { action, _ in delegate.handle(action) }
@@ -40,7 +40,7 @@ struct ReviewWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             isKey = delegate.reviewIsKey
         }
-        .onChange(of: model.denialDraft?.id) { _, _ in
+        .onChange(of: model.denialDraft != nil || model.presentedResult != nil) { _, _ in
             Task { @MainActor in isKey = delegate.reviewIsKey }
         }
         .sheet(item: Binding(get: { model.denialDraft }, set: { if $0 == nil { model.cancelDenial() } })) { draft in
@@ -49,6 +49,9 @@ struct ReviewWindow: View {
                 model: model,
                 submit: { try model.deny(draft, reason: $0) }, cancel: model.cancelDenial
             )
+        }
+        .sheet(item: Binding(get: { model.presentedResult }, set: { if $0 == nil { model.closeResult() } })) { result in
+            ResultSheet(record: result, close: model.closeResult)
         }
         .alert("Stagefright", isPresented: Binding(
             get: { model.actionError != nil },
@@ -89,11 +92,22 @@ struct ReviewWindow: View {
 
             Divider()
             VStack(alignment: .leading, spacing: 8) {
-                if let activity = model.latestActivity {
+                if let activity = model.latestActivity, activity.state.isTerminal {
+                    Button(action: model.showLatestResult) {
+                        HStack {
+                            Label(activity.request.binding.id + " · " + activity.state.displayName, systemImage: activity.state.symbol)
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .help("View latest result")
+                    .accessibilityLabel("View latest result for \(activity.request.binding.id), \(activity.state.displayName)")
+                }
+                if let activity = model.latestActivity, !activity.state.isTerminal {
                     Label(activity.request.binding.id + " · " + activity.state.displayName, systemImage: activity.state.symbol)
                         .font(.caption)
-                        .lineLimit(1)
-                        .help(activity.statusDescription)
                 }
                 HStack {
                     settingsLink { Label("Settings", systemImage: "gearshape") }
@@ -181,9 +195,7 @@ private struct RequestRow: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
-                    Text(record.request.origin == .primary && record.request.startedAs == nil
-                         ? record.request.binding.id
-                         : "\(record.request.binding.id) · \(ReviewText.literal(record.request.startedAs ?? record.request.executable.name))")
+                    Text(record.request.binding.id)
                         .font(.system(.body, design: .monospaced, weight: .semibold))
                         .lineLimit(1)
                     if record.request.origin.isAgentChosen {
@@ -192,6 +204,7 @@ private struct RequestRow: View {
                             .help("Runs a program that is not attached to this binding")
                     }
                 }
+                CommandSummary(request: record.request)
                 Text(ReviewText.narrative(record.request.reason))
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -247,6 +260,7 @@ private struct RequestDetail: View {
                 Text("Request review")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
+                CommandSummary(request: request)
                 Text(request.id.uuidString.lowercased())
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -373,10 +387,17 @@ private struct RequestDetail: View {
                 }
                 Spacer()
                 actionButton("Deny…", action: .deny)
-                actionButton("Approve & Run", action: .approve, requiresEnd: true)
+                actionButton("Approve & Run", action: .approve)
                     .buttonStyle(.borderedProminent)
             }
-            if !model.selection.isEndVisible {
+            if let problem = model.bindingProblem(for: request) {
+                Label(problem + " Approval is unavailable.", systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+            }
+            if model.isPreview {
+                Text("Preview only. Review actions and command execution are disabled.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if model.bindingProblem(for: request) == nil && !model.selection.isEndVisible {
                 Text("Scroll through the exact command to enable approval.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -388,7 +409,7 @@ private struct RequestDetail: View {
     }
 
     private func actionButton(
-        _ title: String, action: ReviewAction, requiresEnd: Bool = false, disabled: Bool = false
+        _ title: String, action: ReviewAction, disabled: Bool = false
     ) -> some View {
         Button {
             delegate.handle(action, for: presentation)
@@ -401,7 +422,7 @@ private struct RequestDetail: View {
                     .accessibilityHidden(true)
             }
         }
-        .disabled(disabled || !model.canAct(on: presentation, requiresEnd: requiresEnd))
+        .disabled(disabled || !(action == .approve ? model.canApprove(presentation) : model.canAct(on: presentation)))
         .controlSize(.large)
     }
 }
@@ -477,9 +498,10 @@ struct DenialSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text("Deny \(draft.bindingID) request?")
+            Text("Deny \(draft.request.binding.id) request?")
                 .font(.title3.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
+            CommandSummary(request: draft.request)
             Text(draft.id.uuidString.lowercased())
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -509,21 +531,89 @@ struct DenialSheet: View {
         .padding(23)
         .frame(width: 470)
         .onAppear {
-            editor.updateSuggestion(model.selected?.score.denialSuggestion)
             editingReason = true
         }
-        .onChange(of: model.selected?.score.denialSuggestion) { _, suggestion in
+        .onChange(of: model.selected.flatMap(model.denialSuggestion), initial: true) { _, suggestion in
             editor.updateSuggestion(suggestion)
         }
     }
 }
 
-private extension RequestRecord {
-    var statusDescription: String {
-        if case .execution(let execution) = completion, case .notStarted(let message) = execution.termination {
-            return message
+private struct CommandSummary: View {
+    let request: RequestSnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: ReviewText.command(executable: request.startedAs ?? request.executable.path, arguments: request.arguments))
+                .font(.callout.monospaced().weight(.medium))
+                .lineLimit(2)
+            Label {
+                Text(verbatim: ReviewText.literal(request.effectiveDirectory ?? request.directory))
+                    .truncationMode(.middle)
+                    .lineLimit(1)
+            } icon: { Image(systemName: "folder") }
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
         }
-        return state.displayName
+        .environment(\.layoutDirection, .leftToRight)
+    }
+}
+
+private struct ResultSheet: View {
+    let record: RequestRecord
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(record.state.displayName, systemImage: record.state.symbol).font(.title2.weight(.semibold))
+            CommandSummary(request: record.request)
+            Text(record.id.uuidString.lowercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    switch record.completion {
+                    case .execution(let result):
+                        Text(result.termination.reviewDescription).font(.headline)
+                        output("Standard output", value: result.stdout, truncated: result.stdoutTruncated)
+                        output("Standard error", value: result.stderr, truncated: result.stderrTruncated)
+                    case .denied(let reason):
+                        Text(reason.map(ReviewText.narrative) ?? "No denial reason was provided.")
+                    case .outcomeUnknown:
+                        Text("Stagefright could not confirm the command’s outcome. Check the target before submitting again.")
+                    case nil:
+                        Text("No result was recorded.")
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Spacer()
+                Button("Done", action: close).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 520, height: 380)
+    }
+
+    private func output(_ label: String, value: String, truncated: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(truncated ? label + " (truncated)" : label).font(.caption.weight(.semibold))
+            Text(verbatim: value.isEmpty ? "Empty" : ReviewText.narrative(value))
+                .font(.callout.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+extension ExecutionTermination {
+    var reviewDescription: String {
+        switch self {
+        case .exited(let status): "Exit code \(status)"
+        case .signaled(let signal): "Terminated by signal \(signal)"
+        case .timedOut: "Execution timed out"
+        case .notStarted(let message): "Execution did not start. " + ReviewText.narrative(message)
+        }
     }
 }
 

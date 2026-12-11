@@ -20,6 +20,14 @@ public final class RequestStore: Sendable {
         onChange: @escaping @Sendable (RequestStoreChange) -> Void = { _ in }
     ) throws {
         let database = try SQLiteDatabase.open(url: databaseURL, migrate: Self.migrate)
+        try database.execute("""
+            CREATE TEMP TABLE review_activity (slot INTEGER PRIMARY KEY, request_id TEXT NOT NULL);
+            CREATE TEMP TRIGGER record_review_activity AFTER UPDATE OF state ON main.requests
+            WHEN NEW.state != OLD.state AND NEW.state != 'pending'
+            BEGIN
+                INSERT OR REPLACE INTO review_activity VALUES (1, NEW.id);
+            END;
+            """)
         self.database = Mutex(database)
         self.clock = clock
         self.onChange = onChange
@@ -201,6 +209,13 @@ public final class RequestStore: Sendable {
         }
     }
 
+    public func latestReviewActivity() throws -> RequestRecord? {
+        try database.withLock {
+            try $0.read(Self.recordSQL + " JOIN temp.review_activity ON request_id = requests.id WHERE state != 'pending'",
+                        [], Self.decodeRecord).first
+        }
+    }
+
     public func requests() throws -> [RequestRecord] {
         try database.withLock { try $0.read(Self.recordSQL + " ORDER BY position", [], Self.decodeRecord) }
     }
@@ -214,6 +229,9 @@ public final class RequestStore: Sendable {
                     return false
                 }
                 guard current.request == reviewed else { throw RequestStoreError.reviewChanged }
+                guard try Self.activeBinding(reviewed.binding.id, in: database) == reviewed.binding else {
+                    throw RequestStoreError.bindingChanged
+                }
                 return try database.write(
                     "UPDATE requests SET state = 'approved' WHERE id = ?",
                     [.text(id.uuidString)]

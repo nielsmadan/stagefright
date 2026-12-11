@@ -52,6 +52,20 @@ struct ReviewSelection: Equatable {
 }
 
 enum ReviewText {
+    static func command(executable: String, arguments: [String]) -> String {
+        let name = (executable as NSString).lastPathComponent
+        let visible = arguments.prefix(6)
+        var parts = ([name] + visible).map(compactLiteral)
+        if visible.count < arguments.count { parts.append("…") }
+        return parts.joined(separator: " ")
+    }
+
+    static func compactLiteral(_ text: String) -> String {
+        let prefix = text.unicodeScalars.prefix(64)
+        let value = literal(String(prefix))
+        return prefix.endIndex == text.unicodeScalars.endIndex ? value : value + "…"
+    }
+
     static func literal(_ text: String) -> String {
         let escaped = text.unicodeScalars.map { scalar in
             switch scalar.value {

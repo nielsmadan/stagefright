@@ -14,6 +14,13 @@ package enum WorkbenchFixtures {
         return ConfiguredBinding(version: BindingVersion(definition: definition, revision: 1), description: description)
     }
 
+    package static var result: RequestRecord {
+        let example = requests(long: false, assessing: false, denial: false)[0]
+        return RequestRecord(request: example.request, state: .failed,
+                             completion: .execution(.init(termination: .exited(status: 1), stderr: "Issue 42 is already closed.")),
+                             score: example.score, automaticScore: example.automaticScore)
+    }
+
     package static func requests(long: Bool, assessing: Bool, denial: Bool) -> [RequestRecord] {
         let reason = "The change has been verified on staging. Close the tracking issue with a summary."
         let assessment = RequestScore(risk: .medium, recommendation: .review, rationale: "Confirm the issue number before closing it.")

@@ -316,12 +316,14 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
     let submission = try sampleSubmission(arguments: ["café"])
     let result = try store.submit(submission, workingDirectoryIdentity: sampleDirectoryIdentity, effectiveDirectory: "/private/tmp")
     let reviewed = try store.reviewed(result.id)
-    let updated = try store.saveBinding(sampleBinding(executable: "/usr/bin/false"))
     if afterApproval {
         try #require(try store.approve(reviewed))
     }
+    let revision = edit == .bindingRevision
+        ? try store.saveBinding(sampleBinding(executable: "/usr/bin/false")).revision
+        : reviewed.binding.revision
     let editor = try SQLiteDatabase.open(url: fixture.paths.database) { _ in }
-    try edit.apply(to: editor, id: result.id, revision: updated.revision)
+    try edit.apply(to: editor, id: result.id, revision: revision)
     if afterApproval {
         #expect(throws: RequestStoreError.reviewChanged) { try store.claim(reviewed) }
     } else {
@@ -359,6 +361,7 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
     #expect(try reopened.recoverInterruptedExecutions() == 2)
     #expect(try reopened.recoverInterruptedExecutions() == 0)
     let recovered = try reopened.result(receipt: running.receipt)
+    #expect(try reopened.latestReviewActivity()?.result == recovered)
     #expect(recovered.state == .outcomeUnknown)
     #expect(recovered.completion == .outcomeUnknown)
     #expect(try reopened.finish(abandoned, with: ExecutionResult(termination: .exited(status: 0))) == false)
