@@ -331,7 +331,7 @@ private struct RequestDetail: View {
 
     @ViewBuilder
     private var scoring: some View {
-        if record.automaticScore.revision > 0 || record.score.revision > 0 || model.scoring?.error != nil {
+        if record.automaticScore.revision > 0 || record.score.revision > 0 || model.scoring?.reviewError != nil {
             VStack(alignment: .leading, spacing: 9) {
                 if record.automaticScore.revision > 0 {
                     assessment("Automatic assessment", state: record.automaticScore)
@@ -339,7 +339,7 @@ private struct RequestDetail: View {
                 if record.score.revision > 0 {
                     assessment("Second opinion", state: record.score)
                 }
-                if let error = model.scoring?.error {
+                if let error = model.scoring?.reviewError {
                     Text(error).font(.caption).foregroundStyle(.secondary)
                 }
                 Text("Advisory only. You decide whether this exact command runs.")

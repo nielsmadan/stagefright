@@ -139,9 +139,10 @@ private func physicalPath(_ path: String) throws -> String {
     )
     #expect(detached.revision == first.revision + 1)
     #expect(detached.definition.attachedExecutables.isEmpty)
-    let outdated = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(pending.id)))
-    #expect(try execution(from: outdated).termination ==
-        .notStarted(message: CredentialBrokerError.bindingChanged.localizedDescription))
+    await #expect(throws: RequestStoreError.bindingChanged) {
+        try await fixture.broker.approveAndExecute(fixture.reviewed(pending.id))
+    }
+    #expect(try fixture.store.request(pending.id)?.state == .pending)
     #expect(throws: IPCFailure(code: .unknownBinding, message: RequestStoreError.noBindingForCommand.localizedDescription)) {
         try fixture.submit(binding: nil, command: "tofu")
     }

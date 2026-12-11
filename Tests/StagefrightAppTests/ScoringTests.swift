@@ -118,6 +118,8 @@ func automaticScoringStartsBacklogInStableOrderAndFinishesInReverse() async thro
     try await transport.complete(new, response: HTTPResponse(statusCode: 429))
     let rateLimited = ScoreCompletion.failed(message: CamlockError(.rateLimited).message)
     try await waitFor { try runtime.store.request(fresh)?.automaticScore.completion == rateLimited }
+    #expect(scorer.readiness(for: .automatic).contains(CamlockError(.rateLimited).message))
+    #expect(scorer.readiness(for: .secondOpinion) == "Off")
     #expect(try runtime.store.queue().map(\.id) == expected + [fresh])
     #expect(try runtime.store.request(fresh)?.state == .pending)
     scorer.stop()
@@ -160,6 +162,7 @@ func secondOpinionRunsViaPresentedReviewAndPrefillsAnEditableDenial() async thro
     review.receive(try #require(await events.next()))
     #expect(review.selected?.score.completion == .failed(message: CamlockError(.invalidStructuredOutput).message))
 
+    #expect(scorer.readiness(for: .secondOpinion).contains(CamlockError(.invalidStructuredOutput).message))
     review.score(presentation)
     review.receive(try #require(await events.next()))
     let retry = try await transport.request(model: "fixture/opinion", argument: "inspect")
@@ -167,6 +170,7 @@ func secondOpinionRunsViaPresentedReviewAndPrefillsAnEditableDenial() async thro
     try await transport.complete(retry, response: valid)
     review.receive(try #require(await events.next()))
     #expect(review.selected?.score.assessment?.rationale == "The command reaches beyond the stated scope.")
+    #expect(scorer.readiness(for: .secondOpinion) == "Configured")
     #expect(review.selected?.automaticScore.revision == 0)
     #expect(review.selection.presentation == presentation)
     review.prepareDenial(presentation)
@@ -262,6 +266,7 @@ func scoringKeychainUsesAnIsolatedItemAndPersistsOnlyNonsecretSettings() async t
     #expect(!String(decoding: saved, as: UTF8.self).contains("synthetic-key"))
     try await scorer.removeKey()
     #expect(!scorer.hasSelectedKey)
+    #expect(scorer.readiness(for: .secondOpinion).hasPrefix("Missing key"))
     #expect(try await Task.detached { try keys.load() }.value == nil)
     scorer.stop()
     await runtime.beginShutdown().value
@@ -281,7 +286,23 @@ func startupDefersAppKeyReadsUntilNeededAndKeychainOperationsStayOffMain() async
     #expect(!blank.isAccessingKeychain)
     blank.stop()
 
+    try Data("invalid settings".utf8).write(to: url)
+    let savedKeys = EphemeralScoringCredentials()
+    try savedKeys.save("synthetic-stored-key")
+    let damaged = ScoringController(store: runtime.store, settingsURL: url, credentials: savedKeys, transport: transport)
+    damaged.start()
+    damaged.loadKeyIfNeeded()
+    try await waitFor { !damaged.isAccessingKeychain }
+    #expect(damaged.readiness(for: .automatic).hasPrefix("Unavailable"))
+    try damaged.update(ScoringOptions())
+    #expect(damaged.readiness(for: .automatic) == "Off")
+    damaged.stop()
+
     let environment = ScoringOptions(secondOpinionModel: "fixture/opinion", source: .environment)
+    let invalid = ScoringController(store: runtime.store, settingsURL: url, credentials: keys, environmentKey: "fixture bad key")
+    try invalid.update(environment)
+    #expect(invalid.readiness(for: .secondOpinion).hasPrefix("Invalid key"))
+    invalid.stop()
     try JSONEncoder().encode(environment).write(to: url)
     let scorer = ScoringController(store: runtime.store, settingsURL: url, credentials: keys,
                                    environmentKey: "synthetic-openrouter-key", transport: transport)
@@ -320,6 +341,7 @@ func configuredAppKeyWaitDoesNotBlockManualReviewAndStartsScoringWhenReady() asy
     let review = ReviewModel()
     review.connect(runtime, scoring: scorer)
     #expect(scorer.isAccessingKeychain)
+    #expect(scorer.readiness(for: .automatic) == "Checking Keychain…")
     try await waitFor { keys.calls.withLock { $0 } == [.load(main: false)] }
 
     let presentation = try #require(review.selection.presentation)
