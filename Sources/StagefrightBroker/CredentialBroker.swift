@@ -22,6 +22,7 @@ public enum CredentialBrokerError: Error, Equatable, LocalizedError, Sendable {
     case reservedEnvironmentVariable
     case invalidExecutable
     case executableChanged
+    case agentChosenExecutableChanged
     case directoryChanged
     case bindingChanged
     case invalidArguments
@@ -42,6 +43,8 @@ public enum CredentialBrokerError: Error, Equatable, LocalizedError, Sendable {
             "Select a readable, executable file using its absolute path."
         case .executableChanged:
             "The executable changed. Review it in Settings and submit a new request."
+        case .agentChosenExecutableChanged:
+            "The command’s executable changed after it was submitted. Submit a new request."
         case .directoryChanged:
             "The reviewed working directory changed or is no longer accessible."
         case .bindingChanged:
@@ -103,6 +106,16 @@ public final class CredentialBroker: Sendable {
         }
     }
 
+    public static func inspectExecutable(_ path: String) throws -> PinnedExecutable {
+        guard path.hasPrefix("/"), let resolved = realpath(path, nil) else { throw RequestStoreError.commandNotExecutable }
+        defer { free(resolved) }
+        do {
+            return try CheckedExecutable(String(cString: resolved)).pinned
+        } catch {
+            throw RequestStoreError.commandNotExecutable
+        }
+    }
+
     @discardableResult
     public func saveBinding(
         id: String,
@@ -110,16 +123,18 @@ public final class CredentialBroker: Sendable {
         environmentVariable: String,
         token: String? = nil,
         description: String? = nil,
+        attachedExecutables: [String] = [],
         editing original: ConfiguredBinding? = nil
     ) throws -> BindingVersion {
         if let description { try BindingSummary.validateDescription(description) }
         if let original, original.id == id, let description, description != original.description, token == nil,
-           original.version.definition.executable.utf8.elementsEqual(executable.utf8),
-           original.version.definition.credential.environmentVariable == environmentVariable {
+           Self.sameSettings(original.version.definition, executable: executable, attached: attachedExecutables,
+                             variable: environmentVariable) {
             try store.setDescription(description, for: original.version)
             return original.version
         }
         let checked = try CheckedExecutable(executable)
+        let attached = try attachedExecutables.map(CheckedExecutable.init)
         try Self.validateEnvironmentVariable(environmentVariable)
         return try bindingsAndLaunch.withLock { _ in
             let current = try store.binding(id)
@@ -127,10 +142,13 @@ public final class CredentialBroker: Sendable {
                 throw RequestStoreError.invalidBinding("The binding changed. Reopen it before saving.")
             }
             try checked.verifyPath()
+            try attached.forEach { try $0.verifyPath() }
+            let pins = attached.map(\.pinned)
             if token == nil, let current,
-               current.definition.executable.utf8.elementsEqual(executable.utf8),
+               Self.sameSettings(current.definition, executable: executable, attached: attachedExecutables,
+                                 variable: environmentVariable),
                current.definition.executableSHA256 == checked.sha256,
-               current.definition.credential.environmentVariable == environmentVariable {
+               current.definition.attachedExecutables == pins {
                 if let description { try store.setDescription(description, for: current) }
                 return current
             }
@@ -150,7 +168,8 @@ public final class CredentialBroker: Sendable {
                     id: id,
                     executable: executable,
                     executableSHA256: checked.sha256,
-                    credential: CredentialBinding(keychainAccount: account, environmentVariable: environmentVariable)
+                    credential: CredentialBinding(keychainAccount: account, environmentVariable: environmentVariable),
+                    attachedExecutables: pins
                 ), description: description)
             } catch {
                 try? credentials.remove(account: account)
@@ -159,6 +178,15 @@ public final class CredentialBroker: Sendable {
             if let current { try removeToken(for: current) }
             return saved
         }
+    }
+
+    private static func sameSettings(
+        _ definition: BindingDefinition, executable: String, attached: [String], variable: String
+    ) -> Bool {
+        definition.executable.utf8.elementsEqual(executable.utf8)
+            && definition.attachedExecutables.count == attached.count
+            && zip(definition.attachedExecutables, attached).allSatisfy { $0.path.utf8.elementsEqual($1.utf8) }
+            && definition.credential.environmentVariable.utf8.elementsEqual(variable.utf8)
     }
 
     @discardableResult
@@ -216,14 +244,12 @@ public final class CredentialBroker: Sendable {
               directory.effectivePath.utf8.elementsEqual((request.effectiveDirectory ?? request.directory).utf8) else {
             throw CredentialBrokerError.directoryChanged
         }
-        let executable: CheckedExecutable
-        do {
-            executable = try CheckedExecutable(definition.executable)
-        } catch {
-            throw CredentialBrokerError.executableChanged
-        }
-        guard executable.sha256 == definition.executableSHA256 else {
-            throw CredentialBrokerError.executableChanged
+        let executable = try Self.verified(
+            request.executable,
+            or: request.origin.isAgentChosen ? .agentChosenExecutableChanged : .executableChanged
+        )
+        if request.origin != .primary {
+            _ = try Self.verified(definition.primaryExecutable, or: .executableChanged)
         }
         let variable = definition.credential.environmentVariable
         try Self.validateEnvironmentVariable(variable)
@@ -233,13 +259,21 @@ public final class CredentialBroker: Sendable {
         try Self.validateToken(token)
         let child = try SpawnedCommand.launch(
             executable: executable,
+            argumentZero: request.startedAs ?? executable.path,
             arguments: request.arguments,
             directory: directory,
-            environment: runner.environment(variable: variable, token: token, home: home)
+            environment: runner.environment(
+                variable: variable, token: token, home: home, bindingDirectory: definition.primaryExecutable.directory
+            )
         ) {
             try requireActive(request.binding)
         }
         return (child, token)
+    }
+
+    private static func verified(_ pin: PinnedExecutable, or failure: CredentialBrokerError) throws -> CheckedExecutable {
+        guard let executable = try? CheckedExecutable(pin.path), executable.sha256 == pin.sha256 else { throw failure }
+        return executable
     }
 
     private func finish(_ claim: ExecutionClaim, with result: ExecutionResult?) throws -> RequestResult {

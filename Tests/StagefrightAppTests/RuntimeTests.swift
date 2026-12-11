@@ -193,18 +193,20 @@ struct RuntimeFixture {
 
     func bind(
         using runtime: StagefrightRuntime,
-        script: String = "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$FIXTURE_TOKEN\"\n"
+        script: String = "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$FIXTURE_TOKEN\"\n",
+        attached: [String] = []
     ) throws {
         let file = paths.directory.appendingPathComponent("run")
         try Data(script.utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         try runtime.broker.saveBinding(id: "fixture", executable: file.path, environmentVariable: "FIXTURE_TOKEN",
-                                       token: "synthetic-token-for-app-tests", description: "Local runtime fixture")
+                                       token: "synthetic-token-for-app-tests", description: "Local runtime fixture",
+                                       attachedExecutables: attached)
     }
 
-    func submit(_ argument: String, directory: String? = nil) throws -> (result: RequestResult, receipt: String) {
+    func submit(_ argument: String, command: String? = nil, directory: String? = nil) throws -> (result: RequestResult, receipt: String) {
         let receipt = try RequestReceipt.generate()
-        let request = SubmitRequest(binding: "fixture", arguments: [argument], directory: directory ?? paths.directory.path,
+        let request = SubmitRequest(binding: "fixture", command: command, arguments: [argument], directory: directory ?? paths.directory.path,
                                     reason: "Run an isolated fixture", receipt: receipt)
         return (try call(.submit(request)), receipt)
     }
@@ -228,4 +230,13 @@ struct RuntimeFixture {
     #expect(throws: StagefrightPathError.invalidStateDirectory) {
         _ = try StagefrightPaths.configured(environment: ["STAGEFRIGHT_STATE_DIR": "relative"])
     }
+}
+
+@Test func attachedCommandsNeedAnAbsolutePathAndTheirOwnFileName() {
+    #expect(attachmentError("tofu", executable: "/opt/gh", attached: []) == "Attach a command by its absolute path.")
+    #expect(attachmentError("/usr/local/bin/gh", executable: "/opt/homebrew/bin/gh", attached: [])
+        == "Each command in a binding needs a different file name.")
+    #expect(attachmentError("/opt/tofu/tofu", executable: "/opt/gh", attached: ["/usr/bin/tofu"])
+        == "Each command in a binding needs a different file name.")
+    #expect(attachmentError("/opt/tofu/tofu", executable: "/opt/gh", attached: ["/usr/bin/terraform"]) == nil)
 }

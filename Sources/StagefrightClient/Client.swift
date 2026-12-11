@@ -57,7 +57,7 @@ struct Client {
     }
 
     func submit(
-        binding: String, arguments: [String], directory: String, reason: String, receipt: String?,
+        binding: String?, command: String? = nil, arguments: [String], directory: String, reason: String, receipt: String?,
         threadID: UUID? = nil, codexEnvironment: CodexRoutingEnvironment? = nil
     ) -> ClientReply {
         let token: String
@@ -72,7 +72,7 @@ struct Client {
             ))
         }
         return reply(to: .submit(SubmitRequest(
-            binding: binding, arguments: arguments, directory: directory, reason: reason, receipt: token,
+            binding: binding, command: command, arguments: arguments, directory: directory, reason: reason, receipt: token,
             codexThreadID: threadID, codexEnvironment: codexEnvironment
         )), receipt: token)
     }
@@ -96,6 +96,11 @@ struct Client {
                     && failure.message == "Only submit and result are supported.":
                 return ClientReply(error: ClientError(code: "unsupportedMethod",
                                                       message: "Open the updated Stagefright app to discover bindings."))
+            case (.submit(let submission), .failure(let failure)) where submission.command != nil
+                    && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
+                return ClientReply(error: ClientError(code: "unsupportedFeature",
+                                                      message: "Open the updated Stagefright app to run other commands."),
+                                   receipt: receipt)
             case (_, .failure(let failure)):
                 return ClientReply(error: ClientError(code: failure.code.rawValue, message: failure.message), receipt: receipt)
             case (.listBindings, .success), (.submit, .catalog), (.result, .catalog):

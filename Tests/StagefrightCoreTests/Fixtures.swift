@@ -34,6 +34,12 @@ func sampleBinding(executable: String = "/usr/bin/true") -> BindingDefinition {
 
 let sampleDirectoryIdentity = WorkingDirectoryIdentity(device: 16, inode: 23)
 let sampleDirectoryInspection = DirectoryInspection(identity: sampleDirectoryIdentity, effectivePath: "/private/tmp")
+let rejectingCommands: @Sendable (String) throws -> PinnedExecutable = { _ in throw RequestStoreError.commandNotExecutable }
+
+func failureCode(_ response: IPCResponse) -> IPCFailure.Code? {
+    if case .failure(let failure) = response { return failure.code }
+    return nil
+}
 
 extension RequestStore {
     func reviewed(_ id: UUID) throws -> RequestSnapshot {

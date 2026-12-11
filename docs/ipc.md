@@ -10,7 +10,13 @@ Send one frame and read one response per connection. Each frame starts with a fo
 
 ## Requests
 
-A submission is the following object. `codexThreadId` and `codexEnvironment` are optional hints supplied by the Codex host integration and never accepted as MCP tool arguments. The binding selects a locally configured executable and credential mapping. Callers do not provide environment overrides, credentials or callback addresses.
+A submission is the following object. `codexThreadId` and `codexEnvironment` are optional hints supplied by the Codex host integration and never accepted as MCP tool arguments. `binding` selects the credential and an optional `command` selects the program. Send either or both. Callers do not provide environment overrides, credentials or callback addresses.
+
+- Without `command`, the binding’s own executable runs.
+- A command name or absolute path that a binding covers runs that binding’s pinned executable. A binding covers its own executable and the commands attached to it in Settings. An absolute path is also matched after resolving symbolic links.
+- With `command` alone, the one active binding that covers it is used. No covering binding yields `unknownBinding`. Several yield `ambiguousBinding`, and the message lists their IDs.
+- With both, an absolute path that the binding does not cover runs that file. The app resolves it and pins the SHA-256 of the target at submission. The review flags it as chosen by the agent. A file name that the binding does not cover is rejected.
+- When an absolute `command` has a different file name from the program it resolves to, the program starts under the submitted file name as `argv[0]`.
 
 ```json
 {
@@ -26,7 +32,7 @@ A submission is the following object. `codexThreadId` and `codexEnvironment` are
 }
 ```
 
-Generate and retain the receipt before the first attempt with `RequestReceipt.generate()`. It is a bearer token with 256 random bits. The store persists its SHA-256 verifier, not the token. On retry, send the same receipt and all the same submission fields. An exact match returns the existing request and its current status, even after the active binding changes or is retired, or the directory disappears. Reusing the receipt with different fields returns `receiptConflict`. Arguments and paths are compared byte for byte as UTF-8. Changing them, the reason or the origin requires a new receipt and a new review.
+Generate and retain the receipt before the first attempt with `RequestReceipt.generate()`. It is a bearer token with 256 random bits. The store persists its SHA-256 verifier, not the token. On retry, send the same receipt and all the same submission fields. An exact match returns the existing request and its current status, even after the active binding changes or is retired, or the directory disappears. Reusing the receipt with different fields returns `receiptConflict`. Naming the binding and letting the command select it are different submissions. Arguments and paths are compared byte for byte as UTF-8. Changing them, the reason or the origin requires a new receipt and a new review.
 
 ```json
 {
@@ -36,11 +42,11 @@ Generate and retain the receipt before the first attempt with `RequestReceipt.ge
 }
 ```
 
-Result lookup accepts the receipt only. A UUID is a display identifier, not a credential. An unknown or malformed receipt yields `requestNotFound`. All methods reject extra fields and require integer version 1. Submit requires a binding ID, an absolute working directory, a nonblank reason and at most 256 NUL-free arguments totalling at most 64 KiB before JSON encoding.
+Result lookup accepts the receipt only. A UUID is a display identifier, not a credential. An unknown or malformed receipt yields `requestNotFound`. All methods reject extra fields and require integer version 1. Submit requires a binding ID, a command or both, an absolute working directory, a nonblank reason and at most 256 NUL-free arguments totalling at most 64 KiB before JSON encoding.
 
 ## Responses
 
-For discovery, send `{"version":1,"method":"list_bindings"}`. The response contains a `catalog` object with up to 16 active bindings sorted by ID. Each entry has `binding`, `command` (the executable basename), and `description`. Pass an optional `cursor` containing the preceding page’s `nextCursor` to continue. Changes to descriptions take effect immediately and preserve the credential revision. Discovery requires an app that supports this method. Opening an existing database migrates it to schema 4. Earlier app versions cannot open the migrated database.
+For discovery, send `{"version":1,"method":"list_bindings"}`. The response contains a `catalog` object with up to 16 active bindings sorted by ID. Each entry has `binding`, `command` (the executable basename), `attachedCommands` (the basenames of attached executables) and `description`. Pass an optional `cursor` containing the preceding page’s `nextCursor` to continue. Changes to descriptions take effect immediately and preserve the credential revision. Discovery requires an app that supports this method. Opening an existing database migrates it to schema 5. Earlier app versions cannot open the migrated database, so they cannot run a stored request’s command as the binding’s own executable.
 
 Successful submit and result responses share this shape.
 
@@ -72,7 +78,7 @@ States are `pending`, `approved`, `running`, `succeeded`, `failed`, `denied` and
 
 Other termination values use `{"signaled":{"signal":15}}`, `{"timedOut":{}}` or `{"notStarted":{"message":"..."}}`. The core bounds stdout and stderr separately to 16 KiB, and the runner is responsible for redacting them before storage. Responses omit the receipt, submission inputs, binding configuration, score and Codex origin.
 
-Errors use `{"version":1,"error":{"code":"requestNotFound","message":"No request matches this receipt."}}`. Codes are `malformedRequest`, `unsupportedVersion`, `invalidRequest`, `unknownBinding`, `receiptConflict`, `requestNotFound` and `internalError`.
+Errors use `{"version":1,"error":{"code":"requestNotFound","message":"No request matches this receipt."}}`. Codes are `malformedRequest`, `unsupportedVersion`, `invalidRequest`, `unknownBinding`, `ambiguousBinding`, `receiptConflict`, `requestNotFound` and `internalError`.
 
 ## In-process lifecycle
 

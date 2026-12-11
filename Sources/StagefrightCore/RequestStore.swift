@@ -86,7 +86,8 @@ public final class RequestStore: Sendable {
                               [.text(cursor ?? ""), .integer(Int64(pageSize + 1))], Self.decodeConfiguredBinding)
         }
         let summaries = rows.prefix(pageSize).map { binding in
-            BindingSummary(binding: binding.id, command: URL(fileURLWithPath: binding.version.definition.executable).lastPathComponent,
+            BindingSummary(binding: binding.id, command: binding.version.definition.primaryExecutable.name,
+                           attachedCommands: binding.version.definition.attachedExecutables.map(\.name),
                            description: binding.description)
         }
         return BindingPage(bindings: summaries, nextCursor: rows.count > summaries.count ? summaries.last?.binding : nil)
@@ -134,9 +135,13 @@ public final class RequestStore: Sendable {
     public func submit(
         _ request: SubmitRequest,
         workingDirectoryIdentity: WorkingDirectoryIdentity,
-        effectiveDirectory: String? = nil
+        effectiveDirectory: String? = nil,
+        inspectedCommand: CommandInspection? = nil
     ) throws -> RequestResult {
         try validate(request)
+        if let inspectedCommand, request.command?.utf8.elementsEqual(inspectedCommand.command.utf8) != true {
+            throw RequestStoreError.invalidRequest("The inspected executable does not belong to this command.")
+        }
         let digest = RequestReceipt.digest(request.receipt)
         let submittedAt = clock()
         let (result, inserted) = try database.withLock { database in
@@ -144,19 +149,21 @@ public final class RequestStore: Sendable {
                 if let existing = try Self.existingSubmission(request, digest: digest, in: database) {
                     return (existing, false)
                 }
-                guard let binding = try Self.activeBinding(request.binding, in: database) else {
-                    throw RequestStoreError.unknownBinding
-                }
-                let id = UUID()
-                let submission = try JSONEncoder().encode(
-                    StoredSubmission(request, identity: workingDirectoryIdentity, effectiveDirectory: effectiveDirectory)
+                let binding = try Self.resolveBinding(request, inspected: inspectedCommand?.executable, in: database)
+                let (executable, origin) = try Self.resolveCommand(
+                    request.command, binding: binding.definition, inspected: inspectedCommand?.executable
                 )
+                let id = UUID()
+                let submission = try JSONEncoder().encode(StoredSubmission(
+                    request, identity: workingDirectoryIdentity, effectiveDirectory: effectiveDirectory,
+                    executable: executable, origin: origin
+                ))
                 try database.write(
                     """
                     INSERT INTO requests (id, receipt_digest, binding, binding_revision, submission, submitted_at)
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    [.text(id.uuidString), .blob(digest), .text(request.binding), .integer(Int64(binding.revision)),
+                    [.text(id.uuidString), .blob(digest), .text(binding.id), .integer(Int64(binding.revision)),
                      .blob(submission), .real(submittedAt.timeIntervalSince1970)]
                 )
                 if request.codexEnvironment != nil {
@@ -440,6 +447,38 @@ public final class RequestStore: Sendable {
         try database.read(activeBindingsSQL + " WHERE active_bindings.id = ?", [.text(id)], decodeBinding).first
     }
 
+    private static func resolveBinding(
+        _ request: SubmitRequest, inspected: PinnedExecutable?, in database: SQLiteDatabase
+    ) throws -> BindingVersion {
+        if let id = request.binding {
+            guard let binding = try activeBinding(id, in: database) else { throw RequestStoreError.unknownBinding }
+            return binding
+        }
+        guard let command = request.command else { throw RequestStoreError.unknownBinding }
+        let candidates = try database.read(activeBindingsSQL + " ORDER BY active_bindings.id", [], decodeBinding).filter {
+            $0.definition.pinnedExecutable(covering: command, resolvedPath: inspected?.path) != nil
+        }
+        guard candidates.count < 2 else { throw RequestStoreError.ambiguousBinding(candidates.map(\.id)) }
+        guard let binding = candidates.first else { throw RequestStoreError.noBindingForCommand }
+        return binding
+    }
+
+    private static func resolveCommand(
+        _ command: String?, binding: BindingDefinition, inspected: PinnedExecutable?
+    ) throws -> (PinnedExecutable, CommandOrigin) {
+        guard let command else { return (binding.primaryExecutable, .primary) }
+        if let pinned = binding.pinnedExecutable(covering: command, resolvedPath: inspected?.path) {
+            return (pinned, pinned == binding.primaryExecutable ? .primary : .attached)
+        }
+        guard command.hasPrefix("/") else {
+            throw RequestStoreError.invalidRequest(
+                "The binding does not cover this command. Give the absolute path of an executable to run it with this binding."
+            )
+        }
+        guard let inspected else { throw RequestStoreError.commandNotExecutable }
+        return (inspected, .agentChosen)
+    }
+
     private static let recordSQL = """
         SELECT requests.id, state, completion, binding_revision, definition, submission,
                submitted_at, score_revision, score_completion, score_model, score_denial_suggestion,
@@ -465,7 +504,9 @@ public final class RequestStore: Sendable {
                 throw RequestStoreError.corruptStorage
             }
             let submission = try JSONDecoder().decode(StoredSubmission.self, from: stored)
-            guard binding.utf8.elementsEqual(request.binding.utf8), submission.matches(request) else {
+            let sameBinding = request.binding.map { binding.utf8.elementsEqual($0.utf8) && !submission.isAutomaticMatch }
+                ?? submission.isAutomaticMatch
+            guard sameBinding, submission.matches(request) else {
                 throw RequestStoreError.receiptConflict
             }
             return try decodeResult(row)
@@ -517,8 +558,12 @@ public final class RequestStore: Sendable {
         } else {
             denialSuggestion = nil
         }
+        let executable = stored.executable ?? binding.definition.primaryExecutable
+        let origin = stored.origin ?? .primary
+        let startedAs = executable.startName(for: stored.command)
         let snapshot = RequestSnapshot(
-            id: result.id, binding: binding, arguments: stored.arguments, directory: stored.directory,
+            id: result.id, binding: binding, executable: executable,
+            origin: origin, startedAs: startedAs, arguments: stored.arguments, directory: stored.directory,
             effectiveDirectory: stored.effectiveDirectory,
             reason: stored.reason, codexThreadID: stored.codexThreadID, workingDirectoryIdentity: stored.directoryIdentity,
             submittedAt: Date(timeIntervalSince1970: row.real(6))
@@ -580,18 +625,19 @@ public final class RequestStore: Sendable {
                 try createCodexNotices(database)
             case 2:
                 try createCodexNotices(database)
-            case 3, 4:
+            case 3, 4, 5:
                 break
             case .some(let version):
                 throw RequestStoreError.unsupportedSchema(version)
             case nil:
                 throw RequestStoreError.corruptStorage
             }
-            if version != 4 {
-                try database.execute("""
-                    ALTER TABLE active_bindings ADD COLUMN description TEXT NOT NULL DEFAULT '';
-                    PRAGMA user_version=4;
-                    """)
+            if let version, version < 4 {
+                try database.execute("ALTER TABLE active_bindings ADD COLUMN description TEXT NOT NULL DEFAULT '';")
+            }
+            // Schema 5 stops earlier apps from running a request's command as the binding's executable.
+            if version != 5 {
+                try database.execute("PRAGMA user_version=5;")
             }
         }
     }
@@ -639,8 +685,21 @@ private struct StoredSubmission: Codable {
     let codexThreadID: UUID?
     let codexEnvironment: CodexRoutingEnvironment?
     let directoryIdentity: WorkingDirectoryIdentity
+    let command: String?
+    let automaticMatch: Bool?
+    let executable: PinnedExecutable?
+    let origin: CommandOrigin?
 
-    init(_ request: SubmitRequest, identity: WorkingDirectoryIdentity, effectiveDirectory: String?) {
+    var isAutomaticMatch: Bool { automaticMatch == true }
+
+    init(
+        _ request: SubmitRequest, identity: WorkingDirectoryIdentity, effectiveDirectory: String?,
+        executable: PinnedExecutable, origin: CommandOrigin
+    ) {
+        command = request.command
+        automaticMatch = request.binding == nil
+        self.executable = executable
+        self.origin = origin
         arguments = request.arguments
         directory = request.directory
         self.effectiveDirectory = effectiveDirectory
@@ -651,7 +710,8 @@ private struct StoredSubmission: Codable {
     }
 
     func matches(_ request: SubmitRequest) -> Bool {
-        directory.utf8.elementsEqual(request.directory.utf8)
+        command.map { Data($0.utf8) } == request.command.map { Data($0.utf8) }
+            && directory.utf8.elementsEqual(request.directory.utf8)
             && reason.utf8.elementsEqual(request.reason.utf8)
             && codexThreadID == request.codexThreadID
             && codexEnvironment == request.codexEnvironment
@@ -672,18 +732,36 @@ private func validate(_ binding: BindingDefinition) throws {
     guard validBindingID(binding.id) else {
         throw RequestStoreError.invalidBinding("Use 1–64 ASCII letters, numbers, dots, dashes or underscores for the binding ID.")
     }
-    guard absolutePath(binding.executable), RequestReceipt.isValid(binding.executableSHA256) else {
+    guard absolutePath(binding.executable), validSHA256(binding.executableSHA256) else {
         throw RequestStoreError.invalidBinding("Use an absolute executable path and its lowercase SHA-256 digest.")
     }
     guard validText(binding.credential.keychainAccount, limit: 256),
           validEnvironmentVariable(binding.credential.environmentVariable) else {
         throw RequestStoreError.invalidBinding("Use a nonempty Keychain account and a valid environment variable name.")
     }
+    guard binding.attachedExecutables.count <= BindingDefinition.attachedExecutableLimit,
+          binding.attachedExecutables.allSatisfy({ absolutePath($0.path) && validSHA256($0.sha256) }) else {
+        throw RequestStoreError.invalidBinding(
+            "Attach at most \(BindingDefinition.attachedExecutableLimit) executables, each by absolute path with its lowercase SHA-256 digest."
+        )
+    }
+    let names = ([binding.primaryExecutable] + binding.attachedExecutables).map(\.name)
+    guard Set(names).count == names.count else {
+        throw RequestStoreError.invalidBinding("Each command in a binding needs a different file name.")
+    }
 }
 
 private func validate(_ request: SubmitRequest) throws {
     guard RequestReceipt.isValid(request.receipt) else { throw RequestStoreError.invalidReceipt }
-    guard validBindingID(request.binding) else { throw RequestStoreError.invalidRequest("Invalid binding ID.") }
+    guard request.binding != nil || request.command != nil else {
+        throw RequestStoreError.invalidRequest("Name a binding, a command, or both.")
+    }
+    if let binding = request.binding, !validBindingID(binding) {
+        throw RequestStoreError.invalidRequest("Invalid binding ID.")
+    }
+    if let command = request.command, !validCommand(command) {
+        throw RequestStoreError.invalidRequest("Give the command as a file name or an absolute path.")
+    }
     guard absolutePath(request.directory) else {
         throw RequestStoreError.invalidRequest("The working directory must be an absolute path.")
     }
@@ -719,6 +797,16 @@ private func validEnvironmentVariable(_ name: String) -> Bool {
 
 private func validText(_ value: String, limit: Int) -> Bool {
     value.utf8.count <= limit && !value.utf8.contains(0) && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+private func validCommand(_ command: String) -> Bool {
+    if command.hasPrefix("/") { return absolutePath(command) }
+    return (1...255).contains(command.utf8.count) && !command.utf8.contains(0) && !command.utf8.contains(47)
+        && command != "." && command != ".."
+}
+
+private func validSHA256(_ digest: String) -> Bool {
+    RequestReceipt.isValid(digest)
 }
 
 private func absolutePath(_ path: String) -> Bool {

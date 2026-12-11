@@ -128,31 +128,37 @@ struct MCPServer {
             "protocolVersion": selected,
             "serverInfo": ["name": "stagefright", "version": "1.0.0"],
             "capabilities": ["tools": ["listChanged": false]],
-            "instructions": "Use list_bindings to discover available binding IDs and their descriptions. Submit sends exact arguments for local human review and returns immediately. Keep the receipt private and use result with it to retrieve the current state or completed output.",
+            "instructions": "Use list_bindings to discover available binding IDs, the commands each covers, and their descriptions. Submit sends exact arguments for local human review and returns immediately; its binding and command fields describe how the program is chosen. Keep the receipt private and use result with it to retrieve the current state or completed output.",
         ], id: id)
     }
 
     private func call(_ params: [String: Any], id: Any, structured: Bool) -> [String: Any] {
         guard only(params, keys: ["name", "arguments", "_meta"]),
               let name = params["name"] as? String,
-              let arguments = (params["arguments"] ?? [:] as [String: Any]) as? [String: Any] else {
+              let supplied = (params["arguments"] ?? [:] as [String: Any]) as? [String: Any] else {
             return rpcError(-32602, "Expected a tool name and an arguments object.", id: id)
         }
+        let arguments = supplied.filter { !($0.value is NSNull) }
         let reply: ClientReply
         switch name {
         case "list_bindings":
-            guard only(arguments, keys: ["cursor"]), arguments["cursor"] == nil || arguments["cursor"] is String else {
+            guard only(supplied, keys: ["cursor"]), arguments["cursor"] == nil || arguments["cursor"] is String else {
                 return rpcError(-32602, "Supply only the optional binding cursor.", id: id)
             }
             reply = client.listBindings(after: arguments["cursor"] as? String)
         case "submit":
-            guard only(arguments, keys: ["binding", "arguments", "directory", "reason", "receipt"]),
-                  let binding = arguments["binding"] as? String,
+            guard only(supplied, keys: ["binding", "command", "arguments", "directory", "reason", "receipt"]),
+                  arguments["binding"] == nil || arguments["binding"] is String,
+                  arguments["command"] == nil || arguments["command"] is String,
+                  arguments["binding"] != nil || arguments["command"] != nil,
                   let argv = arguments["arguments"] as? [String],
                   let directory = arguments["directory"] as? String,
                   let reason = arguments["reason"] as? String,
                   arguments["receipt"] == nil || arguments["receipt"] is String else {
-                return rpcError(-32602, "Supply binding, arguments, directory and reason, with an optional receipt.", id: id)
+                return rpcError(
+                    -32602, "Supply a binding, a command or both, plus arguments, directory and reason, with an optional receipt.",
+                    id: id
+                )
             }
             let thread: UUID?
             do {
@@ -162,7 +168,8 @@ struct MCPServer {
                 return rpcError(-32602, "Invalid Codex thread metadata.", id: id)
             }
             reply = client.submit(
-                binding: binding, arguments: argv, directory: directory, reason: reason,
+                binding: arguments["binding"] as? String, command: arguments["command"] as? String,
+                arguments: argv, directory: directory, reason: reason,
                 receipt: arguments["receipt"] as? String, threadID: thread,
                 codexEnvironment: thread.flatMap { _ in
                     CodexRoutingEnvironment.configured(
@@ -171,7 +178,7 @@ struct MCPServer {
                 }
             )
         case "result":
-            guard only(arguments, keys: ["receipt"]), let receipt = arguments["receipt"] as? String else {
+            guard only(supplied, keys: ["receipt"]), let receipt = arguments["receipt"] as? String else {
                 return rpcError(-32602, "Result takes only a receipt.", id: id)
             }
             reply = client.result(receipt: receipt)
@@ -196,12 +203,19 @@ struct MCPServer {
     private static var tools: [[String: Any]] { [
         [
             "name": "submit",
-            "description": "Submit an exact argv for local human review. Returns immediately with a private receipt. Keep it for result lookup. If retrying after an uncertain submission, supply the original receipt and all the same inputs.",
+            "description": "Submit an exact argv for local human review. Returns immediately with a private receipt. Keep it for result lookup. Name a binding, a command, or both. If retrying after an uncertain submission, supply the original receipt and all the same inputs.",
             "inputSchema": [
                 "type": "object", "additionalProperties": false,
-                "required": ["binding", "arguments", "directory", "reason"],
+                "required": ["arguments", "directory", "reason"],
                 "properties": [
-                    "binding": ["type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"],
+                    "binding": [
+                        "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                        "description": "Credential to use. Omit to pick the one binding that covers command.",
+                    ],
+                    "command": [
+                        "type": "string", "minLength": 1,
+                        "description": "Program to run instead of the binding’s own executable: a command name the binding covers, or an absolute path. Required when binding is omitted. A path the binding does not cover is flagged for the reviewer.",
+                    ],
                     "arguments": [
                         "type": "array", "items": ["type": "string"], "maxItems": StagefrightLimits.argumentCount,
                         "description": "One element per argument. No shell is used.",
@@ -224,7 +238,7 @@ struct MCPServer {
         ],
         [
             "name": "list_bindings",
-            "description": "List active binding IDs, command names, and user-written permission descriptions. Use the binding ID with submit. If nextCursor is returned, pass it as cursor for the next page.",
+            "description": "List active binding IDs, their command and attached command names, and user-written permission descriptions. Use the binding ID or a covered command with submit. If nextCursor is returned, pass it as cursor for the next page.",
             "inputSchema": [
                 "type": "object", "additionalProperties": false,
                 "properties": ["cursor": ["type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"]],

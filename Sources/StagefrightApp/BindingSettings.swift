@@ -64,6 +64,12 @@ private struct BindingSettings: View {
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if !binding.version.definition.attachedExecutables.isEmpty {
+                            Text("Also runs " + binding.version.definition.attachedExecutables.map(\.name).joined(separator: ", "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     .padding(.vertical, 3)
                     .tag(binding.id)
@@ -184,6 +190,7 @@ private struct BindingEditor: View {
     @State private var executable: String
     @State private var agentDescription: String
     @State private var variable: String
+    @State private var attached: [String]
     @State private var token = ""
     @State private var error: String?
     @State private var saving = false
@@ -218,6 +225,7 @@ private struct BindingEditor: View {
         _name = State(initialValue: binding?.id ?? "")
         _executable = State(initialValue: binding?.executable ?? "")
         _variable = State(initialValue: binding?.credential.environmentVariable ?? "")
+        _attached = State(initialValue: binding?.attachedExecutables.map(\.path) ?? [])
     }
 
     var body: some View {
@@ -248,6 +256,9 @@ private struct BindingEditor: View {
                         .labelsHidden()
                     Button("Choose…", action: chooseExecutable)
                 }
+                LabeledContent("Attached commands") {
+                    AttachedCommandsField(paths: $attached, executable: executable)
+                }
                 TextField("Credential variable", text: $variable, prompt: Text("e.g. GH_TOKEN"))
                 SecureField(isNew ? "Token" : "Replacement token", text: $token,
                             prompt: Text(isNew ? "Required" : "Leave blank to keep the current token"))
@@ -275,21 +286,12 @@ private struct BindingEditor: View {
     }
 
     private func chooseExecutable() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose an executable"
-        panel.prompt = "Choose"
-        panel.canChooseDirectories = false
-        panel.resolvesAliases = true
-        if executable.hasPrefix("/") {
-            panel.directoryURL = URL(fileURLWithPath: executable).deletingLastPathComponent()
-        }
-        if panel.runModal() == .OK, let url = panel.url {
-            executable = url.path
-        }
+        if let path = chooseExecutablePath(near: executable) { executable = path }
     }
 
     private func save() {
         let (runtime, name, executable, variable, token, isNew) = (runtime, name, executable, variable, token, isNew)
+        let attached = attached
         let description = trimmedDescription
         let original: ConfiguredBinding? = if case .edit(let binding) = mode { binding } else { nil }
         saving = true
@@ -301,7 +303,8 @@ private struct BindingEditor: View {
                     if isNew, try runtime.store.binding(name) != nil { throw EditorError.alreadyExists }
                     return try runtime.broker.saveBinding(
                         id: name, executable: executable, environmentVariable: variable, token: token.isEmpty ? nil : token,
-                        description: description.isEmpty ? nil : description, editing: original
+                        description: description.isEmpty ? nil : description, attachedExecutables: attached,
+                        editing: original
                     )
                 }.value
                 self.token = ""
@@ -320,6 +323,81 @@ private enum EditorError: LocalizedError {
     case alreadyExists
 
     var errorDescription: String? { "This binding already exists. Edit it to make changes." }
+}
+
+private struct AttachedCommandsField: View {
+    @Binding var paths: [String]
+    let executable: String
+    @State private var newPath = ""
+    @State private var message: String?
+
+    private var full: Bool { paths.count >= BindingDefinition.attachedExecutableLimit }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(paths, id: \.self) { path in
+                HStack(spacing: 6) {
+                    Text(ReviewText.literal(path))
+                        .font(.system(.callout, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Button {
+                        paths.removeAll { $0 == path }
+                    } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.borderless)
+                    .help("Detach this command")
+                }
+            }
+            HStack {
+                TextField("Attached command", text: $newPath, prompt: Text("/path/to/other/executable"))
+                    .labelsHidden()
+                    .onSubmit { attach(newPath) }
+                Button("Add") { attach(newPath) }
+                    .disabled(newPath.isEmpty || full)
+                Button("Choose…", action: choose)
+                    .disabled(full)
+            }
+            if let message {
+                Text(message).font(.caption).foregroundStyle(.red)
+            }
+            Text("Other programs that may run with this token, such as tofu when it calls gh.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func choose() {
+        if let path = chooseExecutablePath(near: paths.last ?? executable) { attach(path) }
+    }
+
+    private func attach(_ path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !full else { return }
+        message = attachmentError(trimmed, executable: executable, attached: paths)
+        guard message == nil else { return }
+        paths.append(trimmed)
+        newPath = ""
+    }
+}
+
+func attachmentError(_ path: String, executable: String, attached: [String]) -> String? {
+    guard path.hasPrefix("/") else { return "Attach a command by its absolute path." }
+    let name = URL(fileURLWithPath: path).lastPathComponent
+    let taken = ([executable] + attached).filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0).lastPathComponent }
+    return taken.contains(name) ? "Each command in a binding needs a different file name." : nil
+}
+
+private func chooseExecutablePath(near current: String) -> String? {
+    let panel = NSOpenPanel()
+    panel.title = "Choose an executable"
+    panel.prompt = "Choose"
+    panel.canChooseDirectories = false
+    panel.resolvesAliases = true
+    if current.hasPrefix("/") {
+        panel.directoryURL = URL(fileURLWithPath: current).deletingLastPathComponent()
+    }
+    return panel.runModal() == .OK ? panel.url?.path : nil
 }
 
 private struct ShortcutSettings: View {

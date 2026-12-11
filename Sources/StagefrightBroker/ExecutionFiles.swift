@@ -107,6 +107,8 @@ struct CheckedExecutable {
         try verifyPath()
     }
 
+    var pinned: PinnedExecutable { PinnedExecutable(path: path, sha256: sha256) }
+
     func verifyPath() throws {
         var metadata = stat()
         guard fstat(descriptor.fd, &metadata) == 0, Fingerprint(metadata) == fingerprint,

@@ -50,23 +50,93 @@ public struct CredentialBinding: Codable, Equatable, Sendable {
     }
 }
 
+public struct PinnedExecutable: Codable, Equatable, Sendable {
+    public let path: String
+    public let sha256: String
+
+    public init(path: String, sha256: String) {
+        self.path = path
+        self.sha256 = sha256
+    }
+
+    public var name: String { URL(fileURLWithPath: path).lastPathComponent }
+    public var directory: String { URL(fileURLWithPath: path).deletingLastPathComponent().path }
+
+    public func startName(for command: String?) -> String? {
+        guard let command, command.hasPrefix("/") else { return nil }
+        let given = URL(fileURLWithPath: command).lastPathComponent
+        return given.utf8.elementsEqual(name.utf8) ? nil : given
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.path.utf8.elementsEqual(rhs.path.utf8) && lhs.sha256 == rhs.sha256
+    }
+}
+
+public enum CommandOrigin: String, Codable, Equatable, Sendable {
+    case primary, attached, agentChosen
+
+    public var isAgentChosen: Bool { self == .agentChosen }
+}
+
+public struct CommandInspection: Sendable {
+    public let command: String
+    public let executable: PinnedExecutable
+
+    public init(command: String, executable: PinnedExecutable) {
+        self.command = command
+        self.executable = executable
+    }
+}
+
 public struct BindingDefinition: Codable, Equatable, Sendable {
+    public static let attachedExecutableLimit = 16
+
     public let id: String
     public let executable: String
     public let executableSHA256: String
     public let credential: CredentialBinding
+    public let attachedExecutables: [PinnedExecutable]
 
-    public init(id: String, executable: String, executableSHA256: String, credential: CredentialBinding) {
+    public init(
+        id: String, executable: String, executableSHA256: String, credential: CredentialBinding,
+        attachedExecutables: [PinnedExecutable] = []
+    ) {
         self.id = id
         self.executable = executable
         self.executableSHA256 = executableSHA256
         self.credential = credential
+        self.attachedExecutables = attachedExecutables
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        executable = try fields.decode(String.self, forKey: .executable)
+        executableSHA256 = try fields.decode(String.self, forKey: .executableSHA256)
+        credential = try fields.decode(CredentialBinding.self, forKey: .credential)
+        attachedExecutables = try fields.decodeIfPresent([PinnedExecutable].self, forKey: .attachedExecutables) ?? []
+    }
+
+    public var primaryExecutable: PinnedExecutable {
+        PinnedExecutable(path: executable, sha256: executableSHA256)
+    }
+
+    public func pinnedExecutable(covering command: String, resolvedPath: String?) -> PinnedExecutable? {
+        let candidates = [primaryExecutable] + attachedExecutables
+        let named: (String) -> PinnedExecutable? = { target in
+            target.hasPrefix("/")
+                ? candidates.first { $0.path.utf8.elementsEqual(target.utf8) }
+                : candidates.first { $0.name.utf8.elementsEqual(target.utf8) }
+        }
+        return named(command) ?? resolvedPath.flatMap(named)
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id.utf8.elementsEqual(rhs.id.utf8)
             && lhs.executable.utf8.elementsEqual(rhs.executable.utf8)
             && lhs.executableSHA256 == rhs.executableSHA256 && lhs.credential == rhs.credential
+            && lhs.attachedExecutables == rhs.attachedExecutables
     }
 }
 
@@ -90,7 +160,23 @@ public struct ConfiguredBinding: Identifiable, Sendable {
 public struct BindingSummary: Codable, Equatable, Sendable {
     public let binding: String
     public let command: String
+    public let attachedCommands: [String]
     public let description: String
+
+    public init(binding: String, command: String, attachedCommands: [String] = [], description: String) {
+        self.binding = binding
+        self.command = command
+        self.attachedCommands = attachedCommands
+        self.description = description
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        binding = try fields.decode(String.self, forKey: .binding)
+        command = try fields.decode(String.self, forKey: .command)
+        attachedCommands = try fields.decodeIfPresent([String].self, forKey: .attachedCommands) ?? []
+        description = try fields.decode(String.self, forKey: .description)
+    }
 }
 
 public struct BindingPage: Codable, Equatable, Sendable {
@@ -99,7 +185,8 @@ public struct BindingPage: Codable, Equatable, Sendable {
 }
 
 public struct SubmitRequest: Codable, Equatable, Sendable {
-    public let binding: String
+    public let binding: String?
+    public let command: String?
     public let arguments: [String]
     public let directory: String
     public let reason: String
@@ -108,12 +195,13 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
     public let codexEnvironment: CodexRoutingEnvironment?
 
     enum CodingKeys: String, CodingKey {
-        case binding, arguments, directory, reason, receipt, codexEnvironment
+        case binding, command, arguments, directory, reason, receipt, codexEnvironment
         case codexThreadID = "codexThreadId"
     }
 
     public init(
-        binding: String,
+        binding: String?,
+        command: String? = nil,
         arguments: [String],
         directory: String,
         reason: String,
@@ -122,6 +210,7 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
         codexEnvironment: CodexRoutingEnvironment? = nil
     ) {
         self.binding = binding
+        self.command = command
         self.arguments = arguments
         self.directory = directory
         self.reason = reason
@@ -201,6 +290,9 @@ public struct DirectoryInspection: Sendable {
 public struct RequestSnapshot: Equatable, Identifiable, Sendable {
     public let id: UUID
     public let binding: BindingVersion
+    public let executable: PinnedExecutable
+    public let origin: CommandOrigin
+    public let startedAs: String?
     public let arguments: [String]
     public let directory: String
     public let effectiveDirectory: String?
@@ -215,6 +307,8 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.binding == rhs.binding
+            && lhs.executable == rhs.executable && lhs.origin == rhs.origin
+            && lhs.startedAs.map { Data($0.utf8) } == rhs.startedAs.map { Data($0.utf8) }
             && lhs.arguments.count == rhs.arguments.count
             && zip(lhs.arguments, rhs.arguments).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
             && lhs.directory.utf8.elementsEqual(rhs.directory.utf8)
@@ -378,6 +472,9 @@ public enum RequestStoreError: Error, Equatable, LocalizedError, Sendable {
     case invalidBinding(String)
     case invalidRequest(String)
     case unknownBinding
+    case noBindingForCommand
+    case ambiguousBinding([String])
+    case commandNotExecutable
     case invalidReceipt
     case receiptConflict
     case requestNotFound
@@ -391,6 +488,11 @@ public enum RequestStoreError: Error, Equatable, LocalizedError, Sendable {
         switch self {
         case .invalidBinding(let message), .invalidRequest(let message): message
         case .unknownBinding: "The binding does not exist or is retired."
+        case .noBindingForCommand:
+            "No binding covers this command. Name a binding and give the command’s absolute path to run it with that binding."
+        case .commandNotExecutable: "Select an existing, executable file for the command."
+        case .ambiguousBinding(let bindings):
+            "Several bindings cover this command. Name one of them: \(bindings.joined(separator: ", "))."
         case .invalidReceipt: "The receipt must be 64 lowercase hexadecimal characters."
         case .receiptConflict: "The receipt is already assigned to a different submission."
         case .requestNotFound: "No request matches this receipt."

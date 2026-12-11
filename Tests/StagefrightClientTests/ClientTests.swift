@@ -1,7 +1,10 @@
 import Foundation
 import StagefrightCore
+import Synchronization
 import Testing
 @testable import StagefrightClient
+
+private let rejectingCommands: @Sendable (String) throws -> PinnedExecutable = { _ in throw RequestStoreError.commandNotExecutable }
 
 @Test
 func submitSeparatesClientOptionsFromExactArguments() throws {
@@ -10,11 +13,12 @@ func submitSeparatesClientOptionsFromExactArguments() throws {
         arguments: ["submit", "--binding", "echo", "--reason", "Inspect", "--"] + arguments,
         workingDirectory: "/project with spaces"
     )
-    guard case .submit(let binding, let forwarded, let directory, let reason, let receipt) = command else {
+    guard case .submit(let binding, let named, let forwarded, let directory, let reason, let receipt) = command else {
         Issue.record("Expected a submission")
         return
     }
     #expect(binding == "echo")
+    #expect(named == nil)
     #expect(forwarded.map { Data($0.utf8) } == arguments.map { Data($0.utf8) })
     #expect(directory == "/project with spaces")
     #expect(reason == "Inspect")
@@ -32,7 +36,7 @@ func mcpProvidesDurableReceiptsAndAcceptsOnlyHostThreadMetadata() throws {
         id: "fixture", executable: "/bin/echo", executableSHA256: String(repeating: "a", count: 64),
         credential: CredentialBinding(keychainAccount: "fixture", environmentVariable: "FIXTURE_TOKEN")
     ))
-    let service = RequestService(store: store) {
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) {
         DirectoryInspection(identity: WorkingDirectoryIdentity(device: 1, inode: 2), effectivePath: $0)
     }
     let client = Client(send: service.handle)
@@ -47,9 +51,12 @@ func mcpProvidesDurableReceiptsAndAcceptsOnlyHostThreadMetadata() throws {
 
     let catalog = try response(&server, "tools/call", params: ["name": "list_bindings"])
     let page = try structured(catalog)
-    #expect(page["bindings"] as? [[String: String]] == [
-        ["binding": "fixture", "command": "echo", "description": ""],
-    ])
+    let entries = try #require(page["bindings"] as? [[String: Any]])
+    #expect(entries.count == 1)
+    #expect(entries.first?["binding"] as? String == "fixture")
+    #expect(entries.first?["command"] as? String == "echo")
+    #expect(entries.first?["attachedCommands"] as? [String] == [])
+    #expect(entries.first?["description"] as? String == "")
 
     let argv = ["", "cafe\u{301}", "line\nbreak", "--"]
     let token = try RequestReceipt.generate()
@@ -178,4 +185,58 @@ private func structured(_ response: [String: Any]) throws -> [String: Any] {
     let reply = client.listBindings(after: nil)
     #expect(reply.error?.code == "unsupportedMethod")
     #expect(reply.error?.message == "Open the updated Stagefright app to discover bindings.")
+}
+
+@Test func commandSubmissionAgainstAnOlderAppExplainsHowToUpgradeAndKeepsTheReceipt() throws {
+    let client = Client { _ in
+        .failure(IPCFailure(code: .malformedRequest, message: "The message contains unsupported fields."))
+    }
+    let receipt = try RequestReceipt.generate()
+    let reply = client.submit(binding: nil, command: "tofu", arguments: [], directory: "/work", reason: "Plan", receipt: receipt)
+    #expect(reply.error?.code == "unsupportedFeature")
+    #expect(reply.error?.message == "Open the updated Stagefright app to run other commands.")
+    #expect(reply.receipt == receipt)
+}
+
+@Test func submitAcceptsACommandWithOrWithoutABinding() throws {
+    let automatic = try Command(arguments: ["submit", "--command", "tofu", "--reason", "Plan", "--", "plan"],
+                                workingDirectory: "/work")
+    #expect(automatic == .submit(binding: nil, command: "tofu", arguments: ["plan"], directory: "/work", reason: "Plan",
+                                 receipt: nil))
+    let explicit = try Command(arguments: ["submit", "--binding", "gh", "--command", "/opt/tofu", "--reason", "Plan"],
+                               workingDirectory: "/work")
+    #expect(explicit == .submit(binding: "gh", command: "/opt/tofu", arguments: [], directory: "/work", reason: "Plan",
+                                receipt: nil))
+    let missing = #expect(throws: (any Error).self) {
+        try Command(arguments: ["submit", "--reason", "Plan"], workingDirectory: "/work")
+    }
+    #expect(missing?.localizedDescription == "Submit requires --reason and at least one of --binding and --command.")
+}
+
+@Test func mcpSubmitPassesTheCommandAndRequiresABindingOrCommand() throws {
+    let sent = Mutex<[SubmitRequest]>([])
+    let client = Client { request in
+        if case .submit(let submission) = request { sent.withLock { $0.append(submission) } }
+        return .failure(IPCFailure(code: .unknownBinding, message: "No binding covers this command."))
+    }
+    var server = MCPServer(client: client, environment: [:])
+    _ = try response(&server, "initialize", params: initialization("different-host"))
+    let base: [String: Any] = ["arguments": ["plan"], "directory": "/work", "reason": "Plan the stack"]
+
+    _ = try response(&server, "tools/call", params: [
+        "name": "submit", "arguments": base.merging(["command": "tofu", "binding": NSNull()], uniquingKeysWith: { $1 }),
+    ])
+    _ = try response(&server, "tools/call", params: [
+        "name": "submit", "arguments": base.merging(["command": "/opt/tofu", "binding": "gh"], uniquingKeysWith: { $1 }),
+    ])
+    #expect(sent.withLock { $0.map { [$0.binding, $0.command] } } == [[nil, "tofu"], ["gh", "/opt/tofu"]])
+
+    for invalid in [base, base.merging(["command": 7], uniquingKeysWith: { $1 })] {
+        let rejected = try message(&server, "tools/call", params: ["name": "submit", "arguments": invalid])
+        let error = try #require(rejected["error"] as? [String: Any])
+        #expect(error["code"] as? Int == -32602)
+        #expect(error["message"] as? String
+            == "Supply a binding, a command or both, plus arguments, directory and reason, with an optional receipt.")
+    }
+    #expect(sent.withLock { $0.count } == 2)
 }

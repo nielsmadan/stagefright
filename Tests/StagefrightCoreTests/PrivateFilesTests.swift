@@ -32,7 +32,7 @@ func stateFilesRejectInheritedACLGrantsEvenWithOwnerOnlyMode(filename: String) t
 
     if filename == "control.sock.lock" {
         let store = try fixture.store()
-        let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+        let service = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
         #expect(throws: StagefrightPathError.insecurePath(path.path)) {
             try UnixSocketServer(socketURL: fixture.paths.socket, handler: service.handle)
         }

@@ -38,9 +38,10 @@ public enum StagefrightCommand {
                 try writeLine(help, to: output)
             case .receipt:
                 try writeLine(RequestReceipt.generate(), to: output)
-            case .submit(let binding, let arguments, let directory, let reason, let receipt):
+            case .submit(let binding, let command, let arguments, let directory, let reason, let receipt):
                 return try write(client.submit(
-                    binding: binding, arguments: arguments, directory: directory, reason: reason, receipt: receipt
+                    binding: binding, command: command, arguments: arguments, directory: directory, reason: reason,
+                    receipt: receipt
                 ), to: output)
             case .result(let receipt):
                 return try write(client.result(receipt: receipt), to: output)
@@ -59,7 +60,8 @@ public enum StagefrightCommand {
         Stagefright submits credentialed commands for local human review.
 
         Usage:
-          stagefright submit --binding ID --reason TEXT [--directory PATH] [--receipt TOKEN] -- [ARG ...]
+          stagefright submit (--binding ID | --command NAME|PATH | both) --reason TEXT
+                             [--directory PATH] [--receipt TOKEN] -- [ARG ...]
           stagefright result TOKEN
           stagefright receipt
           stagefright mcp
@@ -67,6 +69,9 @@ public enum StagefrightCommand {
 
         Submit returns JSON with a receipt and the current state without waiting for review.
         Everything after -- is an argument passed unchanged. Arguments must be valid UTF-8.
+        --binding alone runs the binding’s own executable. --command alone picks the binding that
+        covers that command. Both run the command with that binding’s credential; a command the
+        binding does not cover must be an absolute path and is flagged for the reviewer.
         The default directory is the current one.
         Keep the receipt private and use it to look up the result. To retry a submission,
         reuse the receipt and all the original fields. `stagefright receipt` preallocates one.
@@ -81,7 +86,7 @@ public enum StagefrightCommand {
 enum Command: Equatable {
     case help
     case receipt
-    case submit(binding: String, arguments: [String], directory: String, reason: String, receipt: String?)
+    case submit(binding: String?, command: String?, arguments: [String], directory: String, reason: String, receipt: String?)
     case result(String)
     case mcp
 
@@ -101,7 +106,7 @@ enum Command: Equatable {
             var remaining = options
             var values: [String: String] = [:]
             while let flag = remaining.popFirst(), flag != "--" {
-                guard ["--binding", "--reason", "--directory", "--receipt"].contains(flag) else {
+                guard ["--binding", "--command", "--reason", "--directory", "--receipt"].contains(flag) else {
                     throw Usage("Use -- before command arguments.")
                 }
                 guard values[flag] == nil, let value = remaining.popFirst() else {
@@ -109,11 +114,11 @@ enum Command: Equatable {
                 }
                 values[flag] = value
             }
-            guard let binding = values["--binding"], let reason = values["--reason"] else {
-                throw Usage("Submit requires --binding and --reason.")
+            guard values["--binding"] != nil || values["--command"] != nil, let reason = values["--reason"] else {
+                throw Usage("Submit requires --reason and at least one of --binding and --command.")
             }
             self = .submit(
-                binding: binding, arguments: Array(remaining), directory: values["--directory"] ?? workingDirectory,
+                binding: values["--binding"], command: values["--command"], arguments: Array(remaining), directory: values["--directory"] ?? workingDirectory,
                 reason: reason, receipt: values["--receipt"]
             )
         case "receipt" where options.isEmpty:

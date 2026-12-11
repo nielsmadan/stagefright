@@ -172,7 +172,7 @@ func committedReceiptTakesPrecedenceOverFailedDirectoryInspection(conflicting: B
     let response = Mutex<IPCResponse?>(nil)
     let submission = try sampleSubmission()
     let failure = RequestStoreError.invalidRequest("Directory no longer exists.")
-    let paused = RequestService(store: store) { _ in
+    let paused = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in
         entered.signal()
         _ = resume.wait(timeout: .now() + 5)
         throw failure
@@ -186,7 +186,7 @@ func committedReceiptTakesPrecedenceOverFailedDirectoryInspection(conflicting: B
     try #require(entered.wait(timeout: .now() + 5) == .success)
 
     let other = conflicting ? try sampleSubmission(arguments: ["different"], receipt: submission.receipt) : submission
-    let live = RequestService(store: peer) { _ in sampleDirectoryInspection }
+    let live = RequestService(store: peer, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
     let committed = live.handle(.submit(other))
     guard case .success(let result) = committed else {
         Issue.record("Expected the concurrent submission to commit")
@@ -201,7 +201,7 @@ func committedReceiptTakesPrecedenceOverFailedDirectoryInspection(conflicting: B
     #expect(response.withLock { $0 } == expected)
     #expect(try store.request(result.id)?.request.workingDirectoryIdentity == sampleDirectoryIdentity)
 
-    let retry = RequestService(store: peer) { _ in throw failure }
+    let retry = RequestService(store: peer, inspectExecutable: rejectingCommands) { _ in throw failure }
     #expect(retry.handle(.submit(other)) == committed)
 }
 
@@ -238,7 +238,7 @@ func denialWithoutCommentaryIsTerminalOverResultLookup(reason: String?) throws {
     }
     #expect(try store.deny(id, reason: reason))
     let reopened = try fixture.store()
-    let service = RequestService(store: reopened) { _ in throw RequestStoreError.corruptStorage }
+    let service = RequestService(store: reopened, inspectExecutable: rejectingCommands) { _ in throw RequestStoreError.corruptStorage }
     let response = service.handle(.result(receipt: submission.receipt))
     #expect(response == .success(RequestResult(id: id, state: .denied, completion: .denied(reason: nil))))
     let json = try JSONEncoder().encode(response)
@@ -504,7 +504,7 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
                                         credential: source.credential)
         try store.saveBinding(binding, description: "Access for \(id)")
     }
-    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
     let server = try UnixSocketServer(socketURL: fixture.paths.socket, handler: service.handle)
     defer { server.stop() }
     let client = UnixSocketClient(socketURL: fixture.paths.socket)

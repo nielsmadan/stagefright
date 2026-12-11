@@ -12,7 +12,7 @@ public enum IPCRequest: Codable, Equatable, Sendable {
         try checkVersion(fields)
         switch try fields.decode(String.self, forKey: "method") {
         case "submit":
-            try checkFields(fields, allowed: ["version", "method", "binding", "arguments", "directory",
+            try checkFields(fields, allowed: ["version", "method", "binding", "command", "arguments", "directory",
                                               "reason", "receipt", "codexThreadId", "codexEnvironment"])
             if fields.contains("codexEnvironment"), try !fields.decodeNil(forKey: "codexEnvironment") {
                 let context = try fields.nestedContainer(keyedBy: IPCKey.self, forKey: "codexEnvironment")
@@ -36,7 +36,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
         switch self {
         case .submit(let request):
             try fields.encode("submit", forKey: "method")
-            try fields.encode(request.binding, forKey: "binding")
+            try fields.encodeIfPresent(request.binding, forKey: "binding")
+            try fields.encodeIfPresent(request.command, forKey: "command")
             try fields.encode(request.arguments, forKey: "arguments")
             try fields.encode(request.directory, forKey: "directory")
             try fields.encode(request.reason, forKey: "reason")
@@ -87,7 +88,7 @@ public enum IPCResponse: Codable, Equatable, Sendable {
 
 public struct IPCFailure: Codable, Equatable, Error, LocalizedError, Sendable {
     public enum Code: String, Codable, Equatable, Sendable {
-        case malformedRequest, unsupportedVersion, invalidRequest, unknownBinding, receiptConflict
+        case malformedRequest, unsupportedVersion, invalidRequest, unknownBinding, ambiguousBinding, receiptConflict
         case requestNotFound, internalError
     }
 
@@ -105,12 +106,15 @@ public struct IPCFailure: Codable, Equatable, Error, LocalizedError, Sendable {
 public struct RequestService: Sendable {
     private let store: RequestStore
     private let inspectDirectory: @Sendable (String) throws -> DirectoryInspection
+    private let inspectExecutable: @Sendable (String) throws -> PinnedExecutable
 
     public init(
         store: RequestStore,
+        inspectExecutable: @escaping @Sendable (String) throws -> PinnedExecutable,
         inspectDirectory: @escaping @Sendable (String) throws -> DirectoryInspection
     ) {
         self.store = store
+        self.inspectExecutable = inspectExecutable
         self.inspectDirectory = inspectDirectory
     }
 
@@ -126,8 +130,9 @@ public struct RequestService: Sendable {
         } catch let error as RequestStoreError {
             let code: IPCFailure.Code
             switch error {
-            case .invalidRequest, .invalidReceipt: code = .invalidRequest
-            case .unknownBinding: code = .unknownBinding
+            case .invalidRequest, .invalidReceipt, .commandNotExecutable: code = .invalidRequest
+            case .unknownBinding, .noBindingForCommand: code = .unknownBinding
+            case .ambiguousBinding: code = .ambiguousBinding
             case .receiptConflict: code = .receiptConflict
             case .requestNotFound: code = .requestNotFound
             default: code = .internalError
@@ -144,17 +149,21 @@ public struct RequestService: Sendable {
     private func submit(_ submission: SubmitRequest) throws -> RequestResult {
         if let previous = try store.existingSubmission(submission) { return previous }
         let directory: DirectoryInspection
+        let command: CommandInspection?
         do {
-            guard try store.binding(submission.binding) != nil else {
+            if let binding = submission.binding, try store.binding(binding) == nil {
                 throw RequestStoreError.unknownBinding
             }
             directory = try inspectDirectory(submission.directory)
+            command = try submission.command.flatMap { path in
+                try path.hasPrefix("/") ? CommandInspection(command: path, executable: inspectExecutable(path)) : nil
+            }
         } catch {
             if let previous = try store.existingSubmission(submission) { return previous }
             throw error
         }
         return try store.submit(submission, workingDirectoryIdentity: directory.identity,
-                                effectiveDirectory: directory.effectivePath)
+                                effectiveDirectory: directory.effectivePath, inspectedCommand: command)
     }
 
     private static let internalError = IPCFailure(code: .internalError, message: "Stagefright could not process the request.")

@@ -8,7 +8,7 @@ import Testing
     defer { fixture.remove() }
     let store = try fixture.store()
     try store.saveBinding(sampleBinding())
-    let service = RequestService(store: store) { directory in
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) { directory in
         guard directory == "/tmp" else { throw RequestStoreError.invalidRequest("Fixture directory required.") }
         return sampleDirectoryInspection
     }
@@ -48,13 +48,13 @@ import Testing
     defer { fixture.remove() }
     let store = try fixture.store()
     try store.saveBinding(sampleBinding(), description: "Synthetic permission scope")
-    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
     let server = try UnixSocketServer(socketURL: fixture.paths.socket, handler: service.handle)
     defer { server.stop() }
     let data = try exchange(#"{"version":1,"method":"list_bindings"}"#, socket: fixture.paths.socket)
     let object = try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
     let expected: NSDictionary = ["version": 1, "catalog": ["bindings": [
-        ["binding": "demo", "command": "true", "description": "Synthetic permission scope"],
+        ["binding": "demo", "command": "true", "attachedCommands": [String](), "description": "Synthetic permission scope"],
     ]]]
     #expect(object == expected)
 }
@@ -63,7 +63,7 @@ import Testing
     let fixture = try TestFixture()
     defer { fixture.remove() }
     let store = try fixture.store()
-    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
     let server = try UnixSocketServer(socketURL: fixture.paths.socket, handler: service.handle)
     defer { server.stop() }
     let frames: [(String, IPCFailure.Code)] = [
@@ -89,7 +89,7 @@ import Testing
     let fixture = try TestFixture()
     defer { fixture.remove() }
     let store = try fixture.store()
-    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
     let server = try UnixSocketServer(socketURL: fixture.paths.socket, timeout: 0.3, handler: service.handle)
     defer { server.stop() }
     let oversized = try RawSocket(fixture.paths.socket)
@@ -112,7 +112,7 @@ import Testing
     let fixture = try TestFixture()
     defer { fixture.remove() }
     let store = try fixture.store()
-    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
     let address = try UnixSocketAddress(fixture.paths.socket)
     let stale = socket(AF_UNIX, SOCK_STREAM, 0)
     try #require(stale >= 0)
@@ -141,7 +141,7 @@ import Testing
     let fixture = try TestFixture()
     defer { fixture.remove() }
     let store = try fixture.store()
-    let service = RequestService(store: store) { _ in sampleDirectoryInspection }
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) { _ in sampleDirectoryInspection }
     let marker = Data("Keep this file".utf8)
     try marker.write(to: fixture.paths.socket)
     #expect(throws: StagefrightPathError.insecurePath(fixture.paths.socket.path)) {
@@ -159,11 +159,6 @@ import Testing
     #expect(throws: StagefrightPathError.insecurePath(path)) {
         try UnixSocketClient(socketURL: fixture.paths.socket).request(.result(receipt: receipt))
     }
-}
-
-private func failureCode(_ response: IPCResponse) -> IPCFailure.Code? {
-    if case .failure(let failure) = response { return failure.code }
-    return nil
 }
 
 private func exchange(_ json: String, socket: URL) throws -> Data {

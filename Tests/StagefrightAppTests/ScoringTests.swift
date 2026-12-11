@@ -22,6 +22,32 @@ import Testing
 #if DEBUG
 @Test(.timeLimit(.minutes(1)))
 @MainActor
+func scoringDescribesAttachedAndLinkedCommandsAsTheyRun() async throws {
+    let fixture = try RuntimeFixture()
+    defer { fixture.remove() }
+    let runtime = try fixture.start()
+    try fixture.bind(using: runtime, attached: ["/bin/cat"])
+    let link = fixture.paths.directory.appendingPathComponent("sh").path
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/bin/zsh")
+    func input(_ command: String) throws -> [String: Any] {
+        let id = try fixture.submit("x", command: command).result.id
+        let request = try #require(try runtime.store.request(id)?.request)
+        let data = try JSONEncoder().encode(ScoringInput(request))
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    let attached = try input("cat")
+    #expect(attached["executable"] as? String == "/bin/cat")
+    #expect(attached["executableChosenByAgent"] as? Bool == false)
+    let linked = try input(link)
+    #expect(linked["executable"] as? String == "/bin/zsh")
+    #expect(linked["executableChosenByAgent"] as? Bool == true)
+    #expect(linked["startedAs"] as? String == "sh")
+    await runtime.beginShutdown().value
+}
+
+@Test(.timeLimit(.minutes(1)))
+@MainActor
 func automaticScoringStartsBacklogInStableOrderAndFinishesInReverse() async throws {
     let fixture = try RuntimeFixture()
     defer { fixture.remove() }
@@ -33,7 +59,9 @@ func automaticScoringStartsBacklogInStableOrderAndFinishesInReverse() async thro
     try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: physical)
     let existing = ScoreCompletion.scored(RequestScore(risk: .low, recommendation: .approve))
     let ids = try (1...10).map { place in
-        let request = try fixture.submit("request-\(place)", directory: place == 1 ? alias.path : nil).result.id
+        let request = try fixture.submit(
+            "request-\(place)", command: place == 4 ? "/bin/cat" : nil, directory: place == 1 ? alias.path : nil
+        ).result.id
         if place != 1 && place != 4 {
             let revision = try #require(try runtime.store.beginScore(request, kind: .automatic, model: "fixture/decision"))
             #expect(try runtime.store.finishScore(request, revision: revision, kind: .automatic, with: existing))
@@ -58,7 +86,16 @@ func automaticScoringStartsBacklogInStableOrderAndFinishesInReverse() async thro
     let body = try requestBody(first)
     let state = try #require(body["state"] as? String)
     let payload = try #require(JSONSerialization.jsonObject(with: Data(state.utf8)) as? [String: Any])
-    #expect(Set(payload.keys) == ["binding", "bindingRevision", "executable", "arguments", "directory", "submittedDirectory", "reason"])
+    #expect(Set(payload.keys) == [
+        "binding", "bindingRevision", "executable", "executableChosenByAgent", "arguments", "directory",
+        "submittedDirectory", "reason",
+    ])
+    #expect(payload["executableChosenByAgent"] as? Bool == false)
+    #expect(payload["executable"] as? String == (try runtime.store.request(ids[0])?.request.binding.definition.executable))
+    let chosenState = try #require(try requestBody(fourth)["state"] as? String)
+    let chosen = try #require(JSONSerialization.jsonObject(with: Data(chosenState.utf8)) as? [String: Any])
+    #expect(chosen["executableChosenByAgent"] as? Bool == true)
+    #expect(chosen["executable"] as? String == "/bin/cat")
     #expect(payload["arguments"] as? [String] == ["request-1"])
     #expect(payload["binding"] as? String == "fixture")
     let effective = try #require(try runtime.store.request(ids[0])?.request.effectiveDirectory)

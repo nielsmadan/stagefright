@@ -180,7 +180,7 @@ import Testing
     #expect(replacement.identity == previous.workingDirectoryIdentity)
     #expect(URL(fileURLWithPath: replacement.effectivePath).lastPathComponent == moved.lastPathComponent)
 
-    let service = RequestService(store: fixture.store, inspectDirectory: CredentialBroker.inspectDirectory)
+    let service = RequestService(store: fixture.store, inspectExecutable: CredentialBroker.inspectExecutable, inspectDirectory: CredentialBroker.inspectDirectory)
     let retry = SubmitRequest(binding: fixture.bindingID, arguments: [], directory: alias.path,
                               reason: "Exercise the approved command", receipt: receipt)
     #expect(service.handle(.submit(retry)) == .success(second))

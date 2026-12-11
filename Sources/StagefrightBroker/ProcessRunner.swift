@@ -12,8 +12,10 @@ struct RunnerConfiguration: Sendable {
         self.fixtureEnvironment = fixtureEnvironment
     }
 
-    func environment(variable: String, token: String, home: String) -> [String: String] {
-        let directories = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"]
+    func environment(variable: String, token: String, home: String, bindingDirectory: String) -> [String: String] {
+        let standard = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"]
+        let extra = standard.contains(bindingDirectory) || bindingDirectory.contains(":") ? [] : [bindingDirectory]
+        let directories = standard + extra
         var values = [
             "PATH": directories.filter(Self.passesDirectoryModeCheck).joined(separator: ":"),
             "LANG": "en_US.UTF-8",
@@ -41,6 +43,7 @@ struct SpawnedCommand {
 
     static func launch(
         executable: CheckedExecutable,
+        argumentZero: String,
         arguments: [String],
         directory: CheckedDirectory,
         environment: [String: String],
@@ -73,7 +76,7 @@ struct SpawnedCommand {
         ))
 
         var pid: pid_t = 0
-        try withCStringArray([executable.path] + arguments) { argv in
+        try withCStringArray([argumentZero] + arguments) { argv in
             try withCStringArray(environment.map { "\($0.key)=\($0.value)" }) { envp in
                 try validateBinding()
                 try directory.verifyPath()

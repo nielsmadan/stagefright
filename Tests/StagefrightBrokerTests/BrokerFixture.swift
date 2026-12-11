@@ -35,8 +35,11 @@ struct BrokerFixture {
         try #require(try store.request(id)?.request)
     }
 
-    func executable(name: String = "command", body: String, interpreter: String = "/bin/sh") throws -> String {
-        let file = directory.appendingPathComponent(name)
+    func executable(name: String = "command", folder: String? = nil, body: String, interpreter: String = "/bin/sh") throws -> String {
+        let parent = folder.map { directory.appendingPathComponent($0) } ?? directory
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let file = parent.appendingPathComponent(name)
         try Data("#!\(interpreter)\n\(body)\n".utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         return file.path
@@ -48,19 +51,24 @@ struct BrokerFixture {
     }
 
     func submit(
-        binding: String? = nil,
+        binding: String? = "fixture",
+        command: String? = nil,
         arguments: [String] = [],
         directory: String? = nil
     ) throws -> (RequestResult, String) {
         let receipt = try RequestReceipt.generate()
         let request = SubmitRequest(
-            binding: binding ?? bindingID,
+            binding: binding,
+            command: command,
             arguments: arguments,
             directory: directory ?? self.directory.path,
             reason: "Exercise the approved command",
             receipt: receipt
         )
-        let service = RequestService(store: store, inspectDirectory: CredentialBroker.inspectDirectory)
+        let service = RequestService(
+            store: store, inspectExecutable: CredentialBroker.inspectExecutable,
+            inspectDirectory: CredentialBroker.inspectDirectory
+        )
         let result = service.handle(.submit(request))
         switch result {
         case .success(let request): return (request, receipt)

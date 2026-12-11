@@ -171,9 +171,18 @@ private struct RequestRow: View {
                 .font(.system(size: 13, weight: .medium))
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.request.binding.id)
-                    .font(.system(.body, design: .monospaced, weight: .semibold))
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(record.request.origin == .primary && record.request.startedAs == nil
+                         ? record.request.binding.id
+                         : "\(record.request.binding.id) · \(ReviewText.literal(record.request.startedAs ?? record.request.executable.name))")
+                        .font(.system(.body, design: .monospaced, weight: .semibold))
+                        .lineLimit(1)
+                    if record.request.origin.isAgentChosen {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help("Runs a program that is not attached to this binding")
+                    }
+                }
                 Text(ReviewText.narrative(record.request.reason))
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -253,7 +262,13 @@ private struct RequestDetail: View {
             VStack(alignment: .leading, spacing: 9) {
                 ExactValue(label: "Binding", value: "\(binding.id) · revision \(request.binding.revision)")
                 ExactValue(label: "Credential variable", value: binding.credential.environmentVariable)
-                ExactValue(label: "Executable", value: ReviewText.literal(binding.executable))
+                if request.origin.isAgentChosen {
+                    UnattachedWarning(variable: binding.credential.environmentVariable)
+                }
+                ExactValue(label: request.origin.executableLabel, value: ReviewText.literal(request.executable.path))
+                if let startedAs = request.startedAs {
+                    ExactValue(label: "Started as", value: ReviewText.literal(startedAs))
+                }
                 ExactValue(label: "Working directory", value: request.effectiveDirectory.map(ReviewText.literal) ?? "Not recorded")
                 if let path = request.distinctSubmittedDirectory {
                     ExactValue(label: "Submitted directory", value: ReviewText.literal(path))
@@ -261,7 +276,7 @@ private struct RequestDetail: View {
                 Divider()
                 arguments
                 Divider()
-                ExactValue(label: "Executable SHA-256", value: binding.executableSHA256)
+                ExactValue(label: "Executable SHA-256", value: request.executable.sha256)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -379,6 +394,33 @@ private struct RequestDetail: View {
         }
         .disabled(disabled || !model.canAct(on: presentation, requiresEnd: requiresEnd))
         .controlSize(.large)
+    }
+}
+
+private struct UnattachedWarning: View {
+    let variable: String
+
+    var body: some View {
+        Label {
+            Text("Not attached to this binding. The agent chose this program, and it receives \(variable) if you approve. Check what it is before approving.")
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .font(.callout.weight(.medium))
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+private extension CommandOrigin {
+    var executableLabel: String {
+        switch self {
+        case .primary: "Executable"
+        case .attached: "Executable (attached to binding)"
+        case .agentChosen: "Executable (chosen by agent)"
+        }
     }
 }
 

@@ -243,3 +243,23 @@ func replacementChecksDelimiterBytesInsideGraphemeClusters(token: String) {
     #expect(incomplete.finish(reachedEOF: false) == "retained:")
     #expect(incomplete.truncated)
 }
+
+@Test func childPATHKeepsSystemDirectoriesFirstAndAddsTheBindingDirectoryLast() throws {
+    let fixture = try BrokerFixture()
+    defer { fixture.remove() }
+    let colon = fixture.directory.appendingPathComponent("a:b")
+    try FileManager.default.createDirectory(
+        at: colon, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+    )
+    let runner = RunnerConfiguration()
+    func path(_ directory: String) -> [String] {
+        (runner.environment(variable: "TOKEN", token: "t", home: "/tmp", bindingDirectory: directory)["PATH"] ?? "")
+            .split(separator: ":").map(String.init)
+    }
+
+    let own = path(fixture.directory.path)
+    #expect(own.first == "/usr/bin")
+    #expect(own.last == fixture.directory.path)
+    #expect(path("/usr/bin").filter { $0 == "/usr/bin" } == ["/usr/bin"])
+    #expect(path(colon.path) == path("/usr/bin"))
+}

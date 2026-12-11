@@ -1,6 +1,6 @@
 # Submit requests from agents
 
-Start the packaged Stagefright app and create a binding in Settings → Bindings. A binding names one executable and its locally stored credential. Neither the CLI nor MCP can create a binding, decide a request, or accept a token.
+Start the packaged Stagefright app and create a binding in Settings → Bindings. A binding pins an executable, any commands attached to it, and a locally stored credential. Neither the CLI nor MCP can create a binding, decide a request, or accept a token.
 
 ## CLI
 
@@ -13,6 +13,13 @@ receipt="$("$sf" receipt)"
 "$sf" submit --binding fixture --reason "Check exact argument passing" \
   --receipt "$receipt" -- 'a b' '' --literal
 "$sf" result "$receipt"
+```
+
+To run another program with a binding’s credential, add `--command`. A command name alone picks the binding that covers it, for example a `tofu` attached to the `gh` binding. With `--binding`, an absolute path to a program the binding does not cover is also accepted and flagged for the reviewer.
+
+```sh
+"$sf" submit --command tofu --reason "Apply the staging stack" -- apply
+"$sf" submit --binding gh --command "$PWD/scripts/release.sh" --reason "Publish the release" -- v1.2.0
 ```
 
 `submit` returns immediately with a private receipt, a display ID and the current state. `--directory` overrides the current working directory. Every argument after `--` is sent separately and unchanged. The helper rejects arguments that are not valid UTF-8 before contacting the app. Quoting is for your shell. Stagefright does not run the arguments through a shell.
@@ -38,13 +45,13 @@ env_vars = ["CODEX_HOME"]
 
 In another stdio host, set the same absolute command and argument. If the app runs with a separate `STAGEFRIGHT_STATE_DIR`, set only that path in the server's environment so the helper reaches the same socket. Do not add binding tokens to the host's MCP configuration or use an HTTP URL.
 
-Call the read-only `list_bindings` tool with `{}` to discover available credentials by purpose. Each entry contains the binding ID accepted by `submit`, the executable’s filename, and its user-written description. Several bindings can share the same command. Existing bindings without a description return an empty string. Descriptions are guidance from the person who configured the binding. Stagefright does not verify provider scopes. If the reply contains `nextCursor`, pass it as `cursor` to read the next page.
+Call the read-only `list_bindings` tool with `{}` to discover available credentials by purpose. Each entry contains the binding ID accepted by `submit`, the executable’s filename, the filenames of its attached commands, and its user-written description. Several bindings can share the same command. A submission that names only that command then fails with `ambiguousBinding` and lists them. Existing bindings without a description return an empty string. Descriptions are guidance from the person who configured the binding. Stagefright does not verify provider scopes. If the reply contains `nextCursor`, pass it as `cursor` to read the next page.
 
 ```json
-{"bindings":[{"binding":"gh-work","command":"gh","description":"Can open pull requests in work repositories."}]}
+{"bindings":[{"binding":"gh-work","command":"gh","attachedCommands":["tofu"],"description":"Can open pull requests in work repositories."}]}
 ```
 
-The `submit` tool takes `binding`, an array named `arguments`, an absolute `directory`, a `reason`, and an optional `receipt`. Save the receipt from its response. The `result` tool takes only that receipt. Callers on hosts other than Codex should look it up when they need the outcome. The helper uses newline-delimited UTF-8 JSON-RPC on stdio, advertises only tools, and does not require the MCP Tasks extension. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+The `submit` tool takes a `binding`, a `command` or both, an array named `arguments`, an absolute `directory`, a `reason`, and an optional `receipt`. An app that predates commands reports `unsupportedFeature` for a submission with `command`. Save the receipt from its response. The `result` tool takes only that receipt. Callers on hosts other than Codex should look it up when they need the outcome. The helper uses newline-delimited UTF-8 JSON-RPC on stdio, advertises only tools, and does not require the MCP Tasks extension. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
 ## Codex notices
 

@@ -50,7 +50,10 @@ final class StagefrightRuntime: Sendable {
         #else
         broker = CredentialBroker(store: store)
         #endif
-        let service = RequestService(store: store, inspectDirectory: CredentialBroker.inspectDirectory)
+        let service = RequestService(
+            store: store, inspectExecutable: CredentialBroker.inspectExecutable,
+            inspectDirectory: CredentialBroker.inspectDirectory
+        )
         socket = try UnixSocketServer(socketURL: paths.socket, beforeServing: {
             try store.recoverInterruptedExecutions()
             try store.recoverInterruptedCodexNotices()
