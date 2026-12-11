@@ -30,11 +30,11 @@ final class ReviewShortcuts {
     let registry: ShortcutRegistry
     private let activator = CarbonGlobalActivator()
 
-    init(openReview: @escaping @MainActor () -> Void) {
+    init(store: any ShortcutBindingsStore = UserDefaultsStore(), openReview: @escaping @MainActor () -> Void) {
         open = ShortcutContext<OpenAction>(global: "open", displayName: "Open Stagefright") { _, _ in
             openReview()
         }
-        registry = ShortcutRegistry(contexts: [open, review])
+        registry = ShortcutRegistry(contexts: [open, review], store: store)
     }
 
     func start() throws {

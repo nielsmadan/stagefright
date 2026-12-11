@@ -4,7 +4,9 @@ import StagefrightCore
 import SwiftUI
 import UserNotifications
 
+#if !STAGEFRIGHT_WORKBENCH
 @main
+#endif
 struct StagefrightApplication: App {
     @NSApplicationDelegateAdaptor(StagefrightDelegate.self) private var delegate
 

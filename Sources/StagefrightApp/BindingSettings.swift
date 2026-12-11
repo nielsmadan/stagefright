@@ -30,7 +30,7 @@ struct StagefrightSettings: View {
     }
 }
 
-private struct BindingSettings: View {
+struct BindingSettings: View {
     let model: ReviewModel
     @State private var selectedID: String?
     @State private var editor: BindingEditor.Mode?
@@ -400,7 +400,7 @@ private func chooseExecutablePath(near current: String) -> String? {
     return panel.runModal() == .OK ? panel.url?.path : nil
 }
 
-private struct ShortcutSettings: View {
+struct ShortcutSettings: View {
     let shortcuts: ReviewShortcuts
 
     var body: some View {

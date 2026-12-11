@@ -1,0 +1,125 @@
+[
+  {
+    "id": "inbox",
+    "title": "Inbox",
+    "source": "Sources/StagefrightApp/ReviewWindow.swift",
+    "states": [
+      {
+        "id": "inbox.selected",
+        "title": "Selected request"
+      },
+      {
+        "id": "inbox.long",
+        "title": "Long command"
+      },
+      {
+        "id": "inbox.assessing",
+        "title": "Assessment in progress"
+      },
+      {
+        "id": "inbox.opening",
+        "title": "Opening"
+      },
+      {
+        "id": "inbox.empty",
+        "title": "Empty queue"
+      },
+      {
+        "id": "inbox.first-run",
+        "title": "No bindings"
+      },
+      {
+        "id": "inbox.unavailable",
+        "title": "Startup failure"
+      }
+    ],
+    "gaps": [
+      "Command execution, global shortcuts, and live scoring require the running app."
+    ]
+  },
+  {
+    "id": "denial",
+    "title": "Denial sheet",
+    "source": "Sources/StagefrightApp/ReviewWindow.swift",
+    "states": [
+      {
+        "id": "denial.draft",
+        "title": "Suggested reason"
+      }
+    ]
+  },
+  {
+    "id": "bindings",
+    "title": "Credential bindings",
+    "source": "Sources/StagefrightApp/BindingSettings.swift",
+    "states": [
+      {
+        "id": "bindings.configured",
+        "title": "Configured"
+      },
+      {
+        "id": "bindings.empty",
+        "title": "Empty"
+      }
+    ],
+    "gaps": [
+      "Add/edit sheet, executable chooser and removal confirmation require the runtime."
+    ]
+  },
+  {
+    "id": "notifications",
+    "title": "Notification settings",
+    "source": "Sources/StagefrightApp/RequestNotifications.swift",
+    "states": [
+      {
+        "id": "notifications.off",
+        "title": "Off"
+      },
+      {
+        "id": "notifications.denied",
+        "title": "Permission denied"
+      }
+    ],
+    "gaps": [
+      "Real authorization, delivery and notification clicks require macOS."
+    ]
+  },
+  {
+    "id": "shortcuts",
+    "title": "Shortcut settings",
+    "source": "Sources/StagefrightApp/BindingSettings.swift",
+    "states": [
+      {
+        "id": "shortcuts.unregistered",
+        "title": "Global shortcut unregistered"
+      }
+    ]
+  },
+  {
+    "id": "agents",
+    "title": "Agent registration",
+    "source": "Sources/StagefrightApp/AgentSettings.swift",
+    "states": [],
+    "gaps": [
+      "Installation, shared-source preview, and recovery need an isolated Flyrail configuration."
+    ]
+  },
+  {
+    "id": "scoring",
+    "title": "Scoring settings",
+    "source": "Sources/StagefrightApp/ScoringSettings.swift",
+    "states": [],
+    "gaps": [
+      "Model and key settings need an isolated scoring controller."
+    ]
+  },
+  {
+    "id": "menu",
+    "title": "Menu bar",
+    "source": "Sources/StagefrightApp/StagefrightApplication.swift",
+    "states": [],
+    "gaps": [
+      "The counter and menu belong to the system status bar."
+    ]
+  }
+]

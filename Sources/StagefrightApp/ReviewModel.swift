@@ -46,6 +46,15 @@ final class ReviewModel {
 
     var selected: RequestRecord? { queue.first { $0.id == selection.id } }
 
+    #if STAGEFRIGHT_WORKBENCH
+    func loadFixture(queue: [RequestRecord], bindings: [ConfiguredBinding], error: String?) {
+        self.queue = queue
+        self.bindings = bindings
+        startupError = error
+        selection.select(queue.first?.id)
+    }
+    #endif
+
     func connect(_ runtime: StagefrightRuntime, scoring: ScoringController? = nil) {
         self.runtime = runtime
         self.scoring = scoring ?? runtime.makeScoringController()

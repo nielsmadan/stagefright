@@ -4,6 +4,8 @@ import SwiftUI
 
 struct ReviewWindow: View {
     let delegate: StagefrightDelegate
+    var showsStartupProgress = true
+    var openBindingSettings: (() -> Void)?
     @Environment(\.openWindow) private var openWindow
     @State private var isKey = false
 
@@ -94,10 +96,8 @@ struct ReviewWindow: View {
                         .help(activity.statusDescription)
                 }
                 HStack {
-                    SettingsLink {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .buttonStyle(.borderless)
+                    settingsLink { Label("Settings", systemImage: "gearshape") }
+                        .buttonStyle(.borderless)
                     Spacer()
                     if model.runtime?.isIsolatedQA == true, !model.queue.isEmpty {
                         Image(systemName: "testtube.2").help("Isolated Keychain")
@@ -110,6 +110,15 @@ struct ReviewWindow: View {
             .foregroundStyle(.secondary)
         }
         .background(.regularMaterial)
+    }
+
+    @ViewBuilder
+    private func settingsLink<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if let openBindingSettings {
+            Button(action: openBindingSettings, label: label)
+        } else {
+            SettingsLink(label: label)
+        }
     }
 
     private var inboxList: some View {
@@ -143,7 +152,7 @@ struct ReviewWindow: View {
                 .id(presentation)
                 .onAppear { model.setPresented(true, for: presentation) }
                 .onDisappear { model.setPresented(false, for: presentation) }
-        } else if model.runtime == nil {
+        } else if model.runtime == nil && showsStartupProgress {
             ProgressView("Opening Stagefright…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -155,7 +164,7 @@ struct ReviewWindow: View {
                      : "Command requests will appear here when an agent submits them.")
             } actions: {
                 if model.bindings.isEmpty {
-                    SettingsLink { Text("Open Settings") }
+                    settingsLink { Text("Open Settings") }
                 }
             }
         }
@@ -448,7 +457,7 @@ private struct LiteralText: View {
     }
 }
 
-private struct DenialSheet: View {
+struct DenialSheet: View {
     let draft: DenialDraft
     let model: ReviewModel
     let submit: (String) throws -> Void
