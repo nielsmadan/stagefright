@@ -13,7 +13,7 @@ public enum IPCRequest: Codable, Equatable, Sendable {
         switch try fields.decode(String.self, forKey: "method") {
         case "submit":
             try checkFields(fields, allowed: ["version", "method", "binding", "command", "arguments", "directory",
-                                              "reason", "receipt", "codexThreadId", "codexEnvironment"])
+                                              "reason", "receipt", "codexThreadId", "codexEnvironment", "sessionKey"])
             if fields.contains("codexEnvironment"), try !fields.decodeNil(forKey: "codexEnvironment") {
                 let context = try fields.nestedContainer(keyedBy: IPCKey.self, forKey: "codexEnvironment")
                 try checkFields(context, allowed: ["home", "codexHome"])
@@ -43,6 +43,7 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             try fields.encode(request.reason, forKey: "reason")
             try fields.encode(request.receipt, forKey: "receipt")
             try fields.encodeIfPresent(request.codexThreadID, forKey: "codexThreadId")
+            try fields.encodeIfPresent(request.sessionKey, forKey: "sessionKey")
             try fields.encodeIfPresent(request.codexEnvironment, forKey: "codexEnvironment")
         case .listBindings(let cursor):
             try fields.encode("list_bindings", forKey: "method")
@@ -108,12 +109,16 @@ public struct RequestService: Sendable {
     private let inspectDirectory: @Sendable (String) throws -> DirectoryInspection
     private let inspectExecutable: @Sendable (String) throws -> PinnedExecutable
 
+    private let onAutoApproval: (@Sendable (RequestSnapshot, ApprovalRule) -> Void)?
+
     public init(
         store: RequestStore,
+        onAutoApproval: (@Sendable (RequestSnapshot, ApprovalRule) -> Void)? = nil,
         inspectExecutable: @escaping @Sendable (String) throws -> PinnedExecutable,
         inspectDirectory: @escaping @Sendable (String) throws -> DirectoryInspection
     ) {
         self.store = store
+        self.onAutoApproval = onAutoApproval
         self.inspectExecutable = inspectExecutable
         self.inspectDirectory = inspectDirectory
     }
@@ -163,7 +168,7 @@ public struct RequestService: Sendable {
             throw error
         }
         return try store.submit(submission, workingDirectoryIdentity: directory.identity,
-                                effectiveDirectory: directory.effectivePath, inspectedCommand: command)
+                                effectiveDirectory: directory.effectivePath, inspectedCommand: command, onAutoApproval: onAutoApproval)
     }
 
     private static let internalError = IPCFailure(code: .internalError, message: "Stagefright could not process the request.")

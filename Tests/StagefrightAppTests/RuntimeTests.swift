@@ -7,6 +7,50 @@ import Testing
 #if DEBUG
 @Test(.timeLimit(.minutes(1)))
 @MainActor
+func ruleEditorSavesFutureApprovalsAndRevocationSurvivesRestart() async throws {
+    let fixture = try RuntimeFixture()
+    defer { fixture.remove() }
+    let runtime = try fixture.start()
+    try fixture.bind(using: runtime)
+    let seed = try fixture.submit("version")
+    let model = ReviewModel()
+    model.connect(runtime)
+    let presentation = try #require(model.selection.presentation)
+    model.setPresented(true, for: presentation)
+    model.prepareRule(presentation)
+    #expect(model.ruleDraft == nil)
+    model.setEndVisible(true, for: presentation)
+    model.prepareRule(presentation)
+    let draft = try #require(model.ruleDraft)
+    #expect(model.canApprove(presentation) == false)
+    try model.saveRule(draft, regex: nil, thisSession: false)
+    #expect(try fixture.result(seed.receipt).state == .pending)
+    let rule = try #require(model.rules.first)
+    model.stopReviewing()
+    await runtime.beginShutdown().value
+
+    let reopened = try fixture.start()
+    let approved = try fixture.submit("version")
+    #expect(approved.result.state == .approved)
+    await reopened.broker.waitForActiveExecution()
+    let completed = try fixture.result(approved.receipt)
+    #expect(completed.state == .succeeded)
+    guard case .execution(let execution) = completed.completion else {
+        Issue.record("Expected an execution result")
+        return
+    }
+    #expect(execution.stdout == "version [REDACTED]\n")
+    try reopened.broker.revokeRule(rule)
+    #expect(try fixture.submit("version").result.state == .pending)
+    await reopened.beginShutdown().value
+
+    let finalRuntime = try fixture.start()
+    #expect(try fixture.submit("version").result.state == .pending)
+    await finalRuntime.beginShutdown().value
+}
+
+@Test(.timeLimit(.minutes(1)))
+@MainActor
 func socketUpdatesReviewAndOnlyTheReviewedRequestRuns() async throws {
     let fixture = try RuntimeFixture()
     defer { fixture.remove() }

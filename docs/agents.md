@@ -53,6 +53,28 @@ Call the read-only `list_bindings` tool with `{}` to discover available credenti
 
 The `submit` tool takes a `binding`, a `command` or both, an array named `arguments`, an absolute `directory`, a `reason`, and an optional `receipt`. An app that predates commands reports `unsupportedFeature` for a submission with `command`. Save the receipt from its response. The `result` tool takes only that receipt. Callers on hosts other than Codex should look it up when they need the outcome. The helper uses newline-delimited UTF-8 JSON-RPC on stdio, advertises only tools, and does not require the MCP Tasks extension. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
+## Session-specific auto-approval
+
+A session grant uses both Codex’s thread UUID and a private key dedicated to that session. The usual Flyrail registration supports **Any session** rules. To enable **This session**, keep that registration and override the helper arguments for one Codex launch. Run the following in your own terminal. Choose a directory on the MCP host that the agent’s shell and other agents cannot read. Keep key files outside repositories, shared MCP configurations, and agent-accessible state.
+
+```sh
+sf="/Applications/Stagefright.app/Contents/Helpers/stagefright"
+key_dir="$HOME/.stagefright-session-keys"
+mkdir -p -m 700 "$key_dir"
+key_file="$(mktemp "$key_dir/session.XXXXXXXX")"
+"$sf" receipt > "$key_file"
+mcp_args="mcp_servers.stagefright.args=[\"mcp\",\"--session-key-file\",\"$key_file\"]"
+codex -c "$mcp_args"
+```
+
+Record the file path for that session. In Stagefright, choose **This session**, compare the displayed UUID with the thread you started, and select the same file to verify the request. In the file picker, Command–Shift–G accepts the full path. To resume, reuse that file and the original thread UUID:
+
+```sh
+codex -c "$mcp_args" resume "$thread_id"
+```
+
+A new thread, a different key, or a request without the key requires manual review unless an **Any session** rule also matches. Stagefright accepts a private regular file owned by the current user containing 64 lowercase hex characters, optionally followed by a newline. Only the helper path and key-file path belong in launch configuration. Treat the key as a bearer credential: anyone able to read it and supply the thread ID can use that session’s rules. Unix owner-only permissions alone cannot isolate unrestricted processes running as your login user. Use session rules only when your host keeps that file private from other callers.
+
 ## Codex notices
 
 Stagefright recognizes the Codex MCP client and reads the thread UUID from `tools/call` metadata supplied by the host. Tool arguments cannot set the thread or any callback destination. When a request reaches a terminal state, Stagefright attempts a local `codex queue --thread UUID --message … --resume`. The fixed message has only the display ID and state. Get stdout, stderr, or the denial reason by calling `result` with the original receipt.

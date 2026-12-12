@@ -12,6 +12,10 @@ struct ScoringOptions: Codable, Equatable {
         kind == .automatic ? automaticModel : secondOpinionModel
     }
 
+    static func load(from url: URL) throws -> Self {
+        try JSONDecoder().decode(Self.self, from: Data(contentsOf: url)).validated()
+    }
+
     func validated() throws -> Self {
         let automatic = try Self.modelID(automaticModel)
         let opinion = try Self.modelID(secondOpinionModel)
@@ -105,20 +109,19 @@ final class ScoringController {
 
     func start() {
         do {
-            let config = try Data(contentsOf: settingsURL)
-            options = try JSONDecoder().decode(ScoringOptions.self, from: config).validated()
+            options = try ScoringOptions.load(from: settingsURL)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
         } catch {
             settingsLoadError = "Stagefright couldn’t read the saved scoring settings."
         }
         rebuildScorers(Self.kinds)
         perform {
-            let records = try store.queue()
+            let records = try store.queue() + store.unfinishedRuleAssessments()
             try recover(records, kind: .secondOpinion, reportInterruption: true)
-            if scorers[.automatic] == nil {
-                try recover(records, kind: .automatic, reportInterruption: true)
-            } else {
+            if scorers[.automatic] != nil {
                 try startAutomatic(records)
+            } else if !waitingForAutomaticKey {
+                try recover(records, kind: .automatic, reportInterruption: true)
             }
         }
         loadKeyForScoringIfNeeded()
@@ -150,11 +153,14 @@ final class ScoringController {
             case .success(let key):
                 self.didLoadKey = true
                 self.storedKey = key
-                if key != nil, self.options.source == .appKey {
+                if self.options.source == .appKey {
                     self.updateScoring(Self.kinds, retryFailures: false)
                 }
             case .failure(let error):
                 self.credentialError = error.localizedDescription
+                if self.options.source == .appKey {
+                    self.updateScoring(Self.kinds, retryFailures: false)
+                }
             }
         }
     }
@@ -193,6 +199,16 @@ final class ScoringController {
                 }
             }
         case .stateChanged(let id):
+            do {
+                if let record = try store.request(id), record.approvalRuleID != nil {
+                    if scorers[.automatic] != nil {
+                        try startAutomatic([record])
+                    } else if !waitingForAutomaticKey {
+                        try recover([record], kind: .automatic)
+                    }
+                    return
+                }
+            } catch { self.error = "Stagefright couldn’t update the automatic assessment." }
             for kind in Self.kinds {
                 waiting[kind]?.removeAll { $0.request.id == id }
                 running[kind]?.removeValue(forKey: id)?.task.cancel()
@@ -233,18 +249,22 @@ final class ScoringController {
         }
         rebuildScorers(affected)
         perform {
-            let records = try store.queue()
+            let records = try store.queue() + store.unfinishedRuleAssessments()
             for kind in affected {
                 let attempts = running.removeValue(forKey: kind) ?? [:]
                 for attempt in attempts.values { attempt.task.cancel() }
                 waiting.removeValue(forKey: kind)
                 if kind == .automatic && scorers[kind] != nil {
                     try startAutomatic(records, retryFailures: retryFailures)
-                } else {
+                } else if kind != .automatic || !waitingForAutomaticKey {
                     try recover(records, kind: kind)
                 }
             }
         }
+    }
+
+    private var waitingForAutomaticKey: Bool {
+        options.source == .appKey && !didLoadKey && credentialError == nil && !options.automaticModel.isEmpty
     }
 
     private func rebuildScorers(_ affected: [ScoreKind]) {
@@ -264,6 +284,7 @@ final class ScoringController {
                 scorers[kind] = nil
             }
         }
+        store.setRuleAssessmentModel(scorers[.automatic] != nil || waitingForAutomaticKey ? options.automaticModel : nil)
     }
 
     private func recover(_ records: [RequestRecord], kind: ScoreKind, reportInterruption: Bool = false) throws {
@@ -293,7 +314,12 @@ final class ScoringController {
 
     private func begin(_ records: [RequestRecord], kind: ScoreKind) throws {
         let snapshots = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.request) })
-        let attempts = try store.beginScores(records.map(\.id), kind: kind, model: options.model(for: kind))
+        let model = options.model(for: kind)
+        let pending = records.filter { $0.state == .pending }
+        var attempts = try store.beginScores(pending.map(\.id), kind: kind, model: model)
+        if kind == .automatic {
+            attempts += try records.filter { $0.approvalRuleID != nil }.compactMap { try store.beginRuleAssessment($0.id, model: model) }
+        }
         waiting[kind, default: []].append(contentsOf: attempts.compactMap { attempt in
             snapshots[attempt.requestID].map { Job(request: $0, revision: attempt.revision) }
         })

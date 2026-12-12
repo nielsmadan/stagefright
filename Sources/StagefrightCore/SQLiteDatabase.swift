@@ -125,6 +125,21 @@ final class SQLiteDatabase {
         }
     }
 
+    func firstMatch<T>(_ sql: String, _ values: [SQLiteValue], while shouldContinue: () -> Bool,
+                       _ match: (SQLiteRow) throws -> T?) throws -> T? {
+        try withStatement(sql, values) { statement in
+            while shouldContinue() {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    if let result = try match(SQLiteRow(statement: statement)) { return result }
+                case SQLITE_DONE: return nil
+                case let code: throw Self.failure(connection, code: code)
+                }
+            }
+            return nil
+        }
+    }
+
     private func withStatement<T>(
         _ sql: String,
         _ values: [SQLiteValue],

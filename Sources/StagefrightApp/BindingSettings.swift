@@ -10,6 +10,8 @@ struct StagefrightSettings: View {
         TabView {
             BindingSettings(model: delegate.model)
                 .tabItem { Label("Bindings", systemImage: "key") }
+            ApprovalRulesSettings(model: delegate.model)
+                .tabItem { Label("Rules", systemImage: "checkmark.shield") }
             if let notifications = delegate.notifications {
                 RequestNotificationSettings(notifications: notifications)
                     .tabItem { Label("Notifications", systemImage: "bell") }
@@ -44,7 +46,7 @@ struct BindingSettings: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Credential bindings")
                 .font(.title3.weight(.semibold))
-            Text("A binding identifies one executable and the token it receives only after you approve a request.")
+            Text("A binding identifies one executable and the token it receives when a request is approved.")
                 .foregroundStyle(.secondary)
             List(selection: $selectedID) {
                 ForEach(model.bindings) { binding in

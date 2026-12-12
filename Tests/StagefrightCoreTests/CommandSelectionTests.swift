@@ -238,7 +238,7 @@ private func submission(binding: String?, command: String?, receipt: String = ""
         }
         try database.write("UPDATE requests SET submission = ? WHERE id = ?",
                            [.blob(try JSONSerialization.data(withJSONObject: legacy)), .text(id.uuidString)])
-        try database.execute("PRAGMA user_version=4;")
+        try database.execute("DROP TABLE approval_rules; ALTER TABLE requests DROP COLUMN approval_rule; PRAGMA user_version=4;")
     }
     let store = try fixture.store()
     let snapshot = try store.reviewed(id)
@@ -247,10 +247,10 @@ private func submission(binding: String?, command: String?, receipt: String = ""
     #expect(snapshot.origin == .primary)
     #expect(try store.existingSubmission(original)?.id == id)
     let database = try SQLiteDatabase.open(url: fixture.paths.database) { _ in }
-    #expect(try database.read("PRAGMA user_version") { $0.integer(0) } == [5])
+    #expect(try database.read("PRAGMA user_version") { $0.integer(0) } == [6])
 
-    try database.execute("PRAGMA user_version=6;")
-    #expect(throws: RequestStoreError.unsupportedSchema(6)) { try fixture.store() }
+    try database.execute("PRAGMA user_version=7;")
+    #expect(throws: RequestStoreError.unsupportedSchema(7)) { try fixture.store() }
 }
 
 @Test func catalogEntriesWithoutAttachedCommandsStillDecode() throws {

@@ -29,6 +29,7 @@ public enum CredentialBrokerError: Error, Equatable, LocalizedError, Sendable {
     case keychain(Int32)
     case credentialCleanupFailed
     case launch(Int32)
+    case ruleRevoked
     case claimUnavailable
 
     public var errorDescription: String? {
@@ -57,6 +58,7 @@ public enum CredentialBrokerError: Error, Equatable, LocalizedError, Sendable {
             "The binding was changed, but Stagefright could not remove its previous Keychain item."
         case .launch(let code):
             "The command could not be started. \(String(cString: strerror(code)))"
+        case .ruleRevoked: "The auto-approval rule was revoked before launch."
         case .claimUnavailable:
             "Stagefright could not record the command outcome for its execution claim."
         }
@@ -94,6 +96,7 @@ public final class CredentialBroker: Sendable {
     init(store: RequestStore, credentials: any CredentialStorage, runner: RunnerConfiguration = RunnerConfiguration()) {
         self.store = store
         self.credentials = credentials
+        if let authority = credentials as? any ApprovalRuleAuthority { store.configureRuleAuthority(authority) }
         self.runner = runner
     }
 
@@ -200,15 +203,29 @@ public final class CredentialBroker: Sendable {
 
     public func approveAndExecute(_ reviewed: RequestSnapshot) async throws -> RequestResult? {
         guard try acceptingExecutions.withLock({ try $0 && store.approve(reviewed) }) else { return nil }
-        return try await onExecutionQueue { [self] in
-            let claim = try acceptingExecutions.withLock { try $0 ? store.claim(reviewed) : nil }
-            if let claim { return try execute(claim) }
-            return try store.request(reviewed.id)?.result
+        return try await onExecutionQueue { [self] in try executeApproved(reviewed) }
+    }
+
+    public func scheduleApproved(_ reviewed: RequestSnapshot, rule: ApprovalRule) {
+        executionQueue.async { [self] in
+            do { _ = try executeApproved(reviewed, rule: rule) }
+            catch { NSLog("Stagefright could not process approval for request %@", reviewed.id.uuidString) }
         }
+    }
+
+    private func executeApproved(_ reviewed: RequestSnapshot, rule: ApprovalRule? = nil) throws -> RequestResult? {
+        let claim = try acceptingExecutions.withLock { try $0 ? store.claim(reviewed, ruleID: rule?.id) : nil }
+        if let claim { return try execute(claim, rule: rule) }
+        return try store.request(reviewed.id)?.result
+    }
+
+    public func revokeRule(_ rule: ApprovalRule) throws {
+        try bindingsAndLaunch.withLock { _ in try store.revokeRule(rule) }
     }
 
     public func stopAcceptingExecutions() {
         acceptingExecutions.withLock { $0 = false }
+        store.stopAutoApprovals()
     }
 
     public func waitForActiveExecution() async {
@@ -217,10 +234,10 @@ public final class CredentialBroker: Sendable {
         }
     }
 
-    private func execute(_ claim: ExecutionClaim) throws -> RequestResult {
+    private func execute(_ claim: ExecutionClaim, rule: ApprovalRule?) throws -> RequestResult {
         let result: ExecutionResult?
         do {
-            result = try run(claim.request)
+            result = try run(claim.request, rule: rule)
         } catch {
             let message = (error as? CredentialBrokerError)?.localizedDescription
                 ?? "Stagefright could not validate the approved command."
@@ -229,10 +246,15 @@ public final class CredentialBroker: Sendable {
         return try finish(claim, with: result)
     }
 
-    private func run(_ request: RequestSnapshot) throws -> ExecutionResult? {
+    private func run(_ request: RequestSnapshot, rule: ApprovalRule?) throws -> ExecutionResult? {
         let home = try PrivateCommandHome()
         defer { home.remove() }
-        let (child, token) = try bindingsAndLaunch.withLock { _ in try start(request, home: home.path) }
+        let (child, token) = try bindingsAndLaunch.withLock { _ in
+            if let rule, try (credentials as? any ApprovalRuleAuthority)?.permits(rule) != true {
+                throw CredentialBrokerError.ruleRevoked
+            }
+            return try start(request, home: home.path)
+        }
         return child.capture(token: token, timeout: runner.timeout)
     }
 

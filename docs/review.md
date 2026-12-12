@@ -16,6 +16,14 @@ The inbox footer tracks the latest activity during this app session. Once the re
 
 Quit stops new review decisions and waits for the current command to finish or reach its execution deadline. The local socket remains available during that wait. The next launch returns unclaimed approvals to the inbox for fresh review. Interrupted execution claims have an unknown outcome and are never replayed.
 
+## Auto-approve future commands
+
+At the end of a pending request, choose **Create Auto-Approval Rule**. The rule takes effect on the next matching submission. The request used to create it stays pending. **Any session** covers CLI and MCP callers. **This session** requires a Codex thread with a session key. Check the thread UUID against the one you intend to authorize and use **Verify Session Key File** to select its operator-held file. [Codex session setup](agents.md#session-specific-auto-approval)
+
+**Exact arguments** compares the executable and every argument byte for byte, including empty arguments. **Regular expression** matches the entire command shown in the editor. For example, `gh pr view [0-9]+` allows `gh pr view 42` and sends `gh pr view 42 --json files` to manual review. A literal space separates arguments. Within an argument, a space displays as `\x20`, an empty argument as `''`, and other escaped bytes as `\xHH`. A wildcard can cross argument boundaries. Use `[^ ]+` to match one nonempty encoded word. Expressions that exceed the evaluation budget fall back to manual review.
+
+Every rule pins the binding revision, executable path and SHA-256, launch name and physical directory identity. Changing a token or replacing the binding requires reviewing a new request to create a rule for that revision. Review the rule list in **Settings → Rules**. **Revoke** returns queued approvals to the inbox and leaves commands that have already started to finish. A completed request identifies the rule that approved it. Automatic model scoring, when configured, runs independently of execution.
+
 ## Optional scoring
 
 Open Settings → Scoring to enter either or both OpenRouter model IDs. The automatic model must support Decisions. It estimates material risk and whether the command matches the caller’s reason. The second-opinion model must support structured chat outputs. It provides a risk level, a recommendation, an explanation and, when it recommends denial, an editable denial draft. Leave either model blank to keep that assessment off.

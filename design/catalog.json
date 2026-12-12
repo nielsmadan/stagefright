@@ -75,6 +75,21 @@
     ]
   },
   {
+    "id": "rules",
+    "title": "Auto-approval rules",
+    "source": "Sources/StagefrightApp/ApprovalRulesSettings.swift",
+    "states": [
+      {
+        "id": "rules.editor",
+        "title": "Create a rule"
+      },
+      {
+        "id": "rules.configured",
+        "title": "Saved rules"
+      }
+    ]
+  },
+  {
     "id": "notifications",
     "title": "Notification settings",
     "source": "Sources/StagefrightApp/RequestNotifications.swift",

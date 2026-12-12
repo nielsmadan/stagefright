@@ -38,6 +38,9 @@ final class ReviewModel {
     private(set) var startupError: String?
     private(set) var queueError: String?
     private(set) var settingsError: String?
+    private(set) var rules: [ApprovalRule] = []
+    private(set) var rulesError: String?
+    private(set) var ruleDraft: RequestSnapshot?
     private(set) var denialDraft: DenialDraft?
     private(set) var presentedResult: RequestRecord?
     private(set) var isPreview = false
@@ -51,6 +54,7 @@ final class ReviewModel {
     #if STAGEFRIGHT_WORKBENCH
     func loadFixture(queue: [RequestRecord], bindings: [ConfiguredBinding], error: String?, activity: RequestRecord? = nil) {
         isPreview = true
+        rules = WorkbenchFixtures.rules
         latestActivity = activity
         self.queue = queue
         self.bindings = bindings
@@ -66,6 +70,7 @@ final class ReviewModel {
         refreshQueue()
         refreshBindings()
         refreshActivity()
+        refreshRules()
     }
 
     func startupFailed(_ error: Error) {
@@ -79,7 +84,10 @@ final class ReviewModel {
         case .stateChanged, .recoveredExecutions:
             refreshActivity()
             refreshQueue()
-        case .submitted, .scoresChanged:
+        case .scoresChanged:
+            refreshActivity()
+            refreshQueue()
+        case .submitted:
             refreshQueue()
         }
         scoring?.receive(change)
@@ -91,12 +99,12 @@ final class ReviewModel {
     }
 
     func select(_ id: UUID) {
-        guard presentedResult == nil, denialDraft == nil, queue.contains(where: { $0.id == id }) else { return }
+        guard ruleDraft == nil, presentedResult == nil, denialDraft == nil, queue.contains(where: { $0.id == id }) else { return }
         selection.select(id)
     }
 
     func moveSelection(by offset: Int) {
-        guard presentedResult == nil, denialDraft == nil, !queue.isEmpty else { return }
+        guard ruleDraft == nil, presentedResult == nil, denialDraft == nil, !queue.isEmpty else { return }
         let current = queue.firstIndex { $0.id == selection.id } ?? 0
         select(queue[max(0, min(current + offset, queue.count - 1))].id)
     }
@@ -110,12 +118,12 @@ final class ReviewModel {
     }
 
     func canAct(on presentation: ReviewSelection.Presentation, requiresEnd: Bool = false) -> Bool {
-        isReviewing && runtime != nil && queueError == nil && presentedResult == nil && denialDraft == nil && !deciding.contains(presentation.requestID)
+        isReviewing && runtime != nil && queueError == nil && ruleDraft == nil && presentedResult == nil && denialDraft == nil && !deciding.contains(presentation.requestID)
             && selection.canAct(on: presentation, requiresEnd: requiresEnd)
     }
 
     func showLatestResult() {
-        guard denialDraft == nil, presentedResult == nil, latestActivity?.state.isTerminal == true else { return }
+        guard ruleDraft == nil, denialDraft == nil, presentedResult == nil, latestActivity?.state.isTerminal == true else { return }
         presentedResult = latestActivity
     }
 
@@ -145,6 +153,7 @@ final class ReviewModel {
         isReviewing = false
         closeResult()
         denialDraft = nil
+        ruleDraft = nil
         scoring?.stop()
     }
 
@@ -165,6 +174,33 @@ final class ReviewModel {
                 self?.refreshQueue()
             }
         }
+    }
+
+    func prepareRule(_ presentation: ReviewSelection.Presentation) {
+        guard canApprove(presentation) else { return }
+        ruleDraft = selected?.request
+    }
+
+    func closeRule() { ruleDraft = nil }
+
+    func saveRule(_ request: RequestSnapshot, regex: String?, thisSession: Bool) throws {
+        guard let runtime, ruleDraft == request else { throw RequestStoreError.reviewChanged }
+        try runtime.store.saveRule(for: request, regex: regex, thisSession: thisSession)
+        closeRule()
+        refreshRules()
+    }
+
+    func revokeRule(_ rule: ApprovalRule) throws {
+        try runtime?.broker.revokeRule(rule)
+        refreshRules()
+    }
+
+    func refreshRules() {
+        guard let runtime else { return }
+        do {
+            rules = try runtime.store.approvalRules()
+            rulesError = nil
+        } catch { rulesError = error.localizedDescription }
     }
 
     func prepareDenial(_ presentation: ReviewSelection.Presentation) {
@@ -210,10 +246,12 @@ final class ReviewModel {
                current != previous {
                 selection.invalidatePresentation()
             }
+            if let ruleDraft, !pending.contains(where: { $0.request == ruleDraft }) { self.ruleDraft = nil }
             queue = pending
             queueError = nil
             if denialDraft?.presentation != selection.presentation { denialDraft = nil }
         } catch {
+            ruleDraft = nil
             queue = []
             selection.select(nil)
             denialDraft = nil

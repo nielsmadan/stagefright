@@ -38,6 +38,8 @@ final class StagefrightRuntime: Sendable {
             events.yield(change)
             if CodexNoticeDeliveryWorker.shouldWake(on: change) { noticeSignals.yield(()) }
         })
+        let options = try? ScoringOptions.load(from: paths.directory.appendingPathComponent("scoring.json"))
+        store.setRuleAssessmentModel(options?.automaticModel)
         let broker: CredentialBroker
         #if DEBUG
         if isIsolatedQA {
@@ -51,7 +53,7 @@ final class StagefrightRuntime: Sendable {
         broker = CredentialBroker(store: store)
         #endif
         let service = RequestService(
-            store: store, inspectExecutable: CredentialBroker.inspectExecutable,
+            store: store, onAutoApproval: broker.scheduleApproved, inspectExecutable: CredentialBroker.inspectExecutable,
             inspectDirectory: CredentialBroker.inspectDirectory
         )
         socket = try UnixSocketServer(socketURL: paths.socket, beforeServing: {

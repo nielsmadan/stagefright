@@ -20,7 +20,7 @@ struct ReviewWindow: View {
             ReviewWindowWitness { delegate.registerReviewWindow($0) }
         }
         .background {
-            if isKey && model.denialDraft == nil && model.presentedResult == nil {
+            if isKey && model.ruleDraft == nil && model.denialDraft == nil && model.presentedResult == nil {
                 Color.clear
                     .frame(width: 0, height: 0)
                     .activeShortcutContext(delegate.shortcuts.review) { action, _ in delegate.handle(action) }
@@ -40,8 +40,11 @@ struct ReviewWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             isKey = delegate.reviewIsKey
         }
-        .onChange(of: model.denialDraft != nil || model.presentedResult != nil) { _, _ in
+        .onChange(of: model.ruleDraft != nil || model.denialDraft != nil || model.presentedResult != nil) { _, _ in
             Task { @MainActor in isKey = delegate.reviewIsKey }
+        }
+        .sheet(item: Binding(get: { model.ruleDraft }, set: { if $0 == nil { model.closeRule() } })) { request in
+            ApprovalRuleEditor(model: model, request: request)
         }
         .sheet(item: Binding(get: { model.denialDraft }, set: { if $0 == nil { model.cancelDenial() } })) { draft in
             DenialSheet(
@@ -240,6 +243,8 @@ private struct RequestDetail: View {
                     }
                     scoring
                     exactTarget
+                    Button("Create Auto-Approval Rule…") { model.prepareRule(presentation) }
+                        .disabled(!model.canApprove(presentation))
                     Color.clear
                         .frame(height: 1)
                         .onScrollVisibilityChange(threshold: 0.5) { model.setEndVisible($0, for: presentation) }
@@ -567,10 +572,14 @@ private struct ResultSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(record.state.displayName, systemImage: record.state.symbol).font(.title2.weight(.semibold))
             CommandSummary(request: record.request)
+            if let rule = record.approvalRuleID { Text("Auto-approved by rule \(rule.uuidString)").font(.caption) }
             Text(record.id.uuidString.lowercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if record.approvalRuleID != nil, let score = record.automaticScore.assessment {
+                        Text("Automatic assessment · \(score.risk.rawValue) risk · \(score.recommendation.rawValue)")
+                    }
                     switch record.completion {
                     case .execution(let result):
                         Text(result.termination.reviewDescription).font(.headline)

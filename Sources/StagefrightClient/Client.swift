@@ -58,7 +58,7 @@ struct Client {
 
     func submit(
         binding: String?, command: String? = nil, arguments: [String], directory: String, reason: String, receipt: String?,
-        threadID: UUID? = nil, codexEnvironment: CodexRoutingEnvironment? = nil
+        threadID: UUID? = nil, sessionKey: String? = nil, codexEnvironment: CodexRoutingEnvironment? = nil
     ) -> ClientReply {
         let token: String
         do {
@@ -73,7 +73,7 @@ struct Client {
         }
         return reply(to: .submit(SubmitRequest(
             binding: binding, command: command, arguments: arguments, directory: directory, reason: reason, receipt: token,
-            codexThreadID: threadID, codexEnvironment: codexEnvironment
+            codexThreadID: threadID, codexEnvironment: codexEnvironment, sessionKey: sessionKey
         )), receipt: token)
     }
 
@@ -96,6 +96,11 @@ struct Client {
                     && failure.message == "Only submit and result are supported.":
                 return ClientReply(error: ClientError(code: "unsupportedMethod",
                                                       message: "Open the updated Stagefright app to discover bindings."))
+            case (.submit(let submission), .failure(let failure)) where submission.sessionKey != nil
+                    && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
+                return ClientReply(error: ClientError(code: "unsupportedFeature",
+                                                      message: "Open the updated Stagefright app to submit a paired session request."),
+                                   receipt: receipt)
             case (.submit(let submission), .failure(let failure)) where submission.command != nil
                     && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
                 return ClientReply(error: ClientError(code: "unsupportedFeature",

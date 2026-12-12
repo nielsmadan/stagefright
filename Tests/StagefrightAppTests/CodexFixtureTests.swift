@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import StagefrightCore
 import Testing
@@ -75,11 +76,16 @@ func packedHelperAndRealCodexUseTheSameIsolatedIdleThreads() async throws {
     #expect(cliRetry["id"] as? String == cliID.uuidString)
     #expect(cliRetry["state"] as? String == "denied")
 
+    let sessionKey = try RequestReceipt.generate()
+    let sessionKeyFile = state.appendingPathComponent("session key")
+    try #require(FileManager.default.createFile(atPath: sessionKeyFile.path, contents: Data((sessionKey + "\n").utf8),
+                                                attributes: [.posixPermissions: 0o600]))
+    let fingerprint = Data(SHA256.hash(data: Data(sessionKey.utf8)))
     let process = Process()
     process.executableURL = URL(fileURLWithPath: node)
     process.currentDirectoryURL = home
     process.environment = environment
-    process.arguments = [script.path, codex, state.path]
+    process.arguments = [script.path, codex, state.path, sessionKeyFile.path]
     let logURL = fixture.paths.directory.appendingPathComponent("codex-fixture.log")
     try Data().write(to: logURL)
     let log = try FileHandle(forWritingTo: logURL)
@@ -107,6 +113,10 @@ func packedHelperAndRealCodexUseTheSameIsolatedIdleThreads() async throws {
         #expect(try fixture.result(submission.receipt).state == .pending)
         switch submission.action {
         case "approve":
+            let session = try #require(record.request.approvalSession)
+            #expect(session.threadID == submission.thread)
+            #expect(session.keyFingerprint == fingerprint)
+            try runtime.store.saveRule(for: record.request, regex: nil, thisSession: true)
             #expect(try await runtime.broker.approveAndExecute(record.request)?.state == .succeeded)
         case "deny":
             #expect(try runtime.store.deny(submission.id, reason: "Reviewer said no."))
@@ -114,13 +124,38 @@ func packedHelperAndRealCodexUseTheSameIsolatedIdleThreads() async throws {
             Issue.record("Unexpected fixture request.")
         }
     }
-    let deliveryDeadline = ContinuousClock.now.advanced(by: .seconds(20))
+    let deliveryDeadline = ContinuousClock.now.advanced(by: .seconds(32))
     while process.isRunning, ContinuousClock.now < deliveryDeadline { try await Task.sleep(for: .milliseconds(50)) }
     let trace = try String(contentsOf: logURL, encoding: .utf8)
     try #require(!process.isRunning, Comment(rawValue: trace))
     try #require(process.terminationStatus == 0, Comment(rawValue: trace))
     #expect(trace.contains("Verified two idle Codex threads"))
+    #expect(trace.contains("Verified automatic approval after restarting Codex"))
     for submission in submissions { #expect(try runtime.store.codexNoticeDelivery(for: submission.id) == .queued) }
+    let seed = try #require(submissions.first { $0.action == "approve" })
+    let scopedHandoff = state.appendingPathComponent("scoped-handoff.json")
+    let scoped = try JSONDecoder().decode([FixtureSubmission].self, from: Data(contentsOf: scopedHandoff))
+    let resumed = try #require(scoped.first { $0.action == "resumed" })
+    let outside = try #require(scoped.first { $0.action == "outside" })
+    #expect(resumed.thread == seed.thread)
+    #expect(outside.thread != seed.thread)
+    #expect(Set([seed.id, resumed.id, outside.id]).count == 3)
+    for submission in [resumed, outside] {
+        let record = try #require(try runtime.store.request(submission.id))
+        #expect(record.request.approvalSession?.threadID == submission.thread)
+        #expect(record.request.approvalSession?.keyFingerprint == fingerprint)
+        #expect(record.request.arguments == ["approve", "two words", "", "--literal"])
+    }
+    let resumedResult = try fixture.result(resumed.receipt)
+    #expect(resumedResult.state == .succeeded)
+    if case .execution(let execution) = resumedResult.completion {
+        #expect(execution.termination == .exited(status: 0))
+        #expect(execution.stdout == "approve [REDACTED]\n")
+    } else {
+        Issue.record("Expected the approved command to finish executing.")
+    }
+    #expect(try runtime.store.codexNoticeDelivery(for: resumed.id) == .queued)
+    #expect(try fixture.result(outside.receipt).state == .pending)
     await runtime.beginShutdown().value
 
     let reopened = try StagefrightRuntime(environment: environment, codexQueue: queue)

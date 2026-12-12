@@ -481,7 +481,7 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
         let pending = try store.submit(sampleSubmission(), workingDirectoryIdentity: sampleDirectoryIdentity)
         snapshot = try store.reviewed(pending.id)
         let database = try SQLiteDatabase.open(url: fixture.paths.database) { _ in }
-        try database.execute("ALTER TABLE active_bindings DROP COLUMN description; PRAGMA user_version=3;")
+        try database.execute("DROP TABLE approval_rules; ALTER TABLE requests DROP COLUMN approval_rule; ALTER TABLE active_bindings DROP COLUMN description; PRAGMA user_version=3;")
     }
     let store = try fixture.store()
     #expect(try store.bindingPage(after: nil).bindings.map(\.description) == [""])

@@ -32,6 +32,8 @@ A submission is the following object. `codexThreadId` and `codexEnvironment` are
 }
 ```
 
+A paired Codex helper also sends an optional `sessionKey` on local IPC submissions. It requires a `codexThreadId`. The app derives a fingerprint, and stores only that fingerprint with the request. The MCP tool schema has no key or thread argument. Rule creation and revocation are local review actions. A fresh match can return `approved` immediately. An identical receipt retry returns the existing state without scheduling execution again.
+
 Generate and retain the receipt before the first attempt with `RequestReceipt.generate()`. It is a bearer token with 256 random bits. The store persists its SHA-256 verifier, not the token. On retry, send the same receipt and all the same submission fields. An exact match returns the existing request and its current status, even after the active binding changes or is retired, or the directory disappears. Reusing the receipt with different fields returns `receiptConflict`. Naming the binding and letting the command select it are different submissions. Arguments and paths are compared byte for byte as UTF-8. Changing them, the reason or the origin requires a new receipt and a new review.
 
 ```json
@@ -46,7 +48,7 @@ Result lookup accepts the receipt only. A UUID is a display identifier, not a cr
 
 ## Responses
 
-For discovery, send `{"version":1,"method":"list_bindings"}`. The response contains a `catalog` object with up to 16 active bindings sorted by ID. Each entry has `binding`, `command` (the executable basename), `attachedCommands` (the basenames of attached executables) and `description`. Pass an optional `cursor` containing the preceding page’s `nextCursor` to continue. Changes to descriptions take effect immediately and preserve the credential revision. Discovery requires an app that supports this method. Opening an existing database migrates it to schema 5. Earlier app versions cannot open the migrated database, so they cannot run a stored request’s command as the binding’s own executable.
+For discovery, send `{"version":1,"method":"list_bindings"}`. The response contains a `catalog` object with up to 16 active bindings sorted by ID. Each entry has `binding`, `command` (the executable basename), `attachedCommands` (the basenames of attached executables) and `description`. Pass an optional `cursor` containing the preceding page’s `nextCursor` to continue. Changes to descriptions take effect immediately and preserve the credential revision. Discovery requires an app that supports this method. Opening an existing database migrates it to schema 6, which records auto-approval rules and the rule used for each automatic approval. Earlier app versions reject this schema.
 
 Successful submit and result responses share this shape.
 

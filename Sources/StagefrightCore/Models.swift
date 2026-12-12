@@ -194,8 +194,10 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
     public let codexThreadID: UUID?
     public let codexEnvironment: CodexRoutingEnvironment?
 
+    public let sessionKey: String?
+
     enum CodingKeys: String, CodingKey {
-        case binding, command, arguments, directory, reason, receipt, codexEnvironment
+        case sessionKey, binding, command, arguments, directory, reason, receipt, codexEnvironment
         case codexThreadID = "codexThreadId"
     }
 
@@ -207,7 +209,8 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
         reason: String,
         receipt: String,
         codexThreadID: UUID? = nil,
-        codexEnvironment: CodexRoutingEnvironment? = nil
+        codexEnvironment: CodexRoutingEnvironment? = nil,
+        sessionKey: String? = nil
     ) {
         self.binding = binding
         self.command = command
@@ -217,6 +220,7 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
         self.receipt = receipt
         self.codexThreadID = codexThreadID
         self.codexEnvironment = codexEnvironment
+        self.sessionKey = sessionKey
     }
 }
 
@@ -301,6 +305,8 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
     public let workingDirectoryIdentity: WorkingDirectoryIdentity
     public let submittedAt: Date
 
+    public internal(set) var approvalSession: ApprovalSession? = nil
+
     public var distinctSubmittedDirectory: String? {
         effectiveDirectory?.utf8.elementsEqual(directory.utf8) == true ? nil : directory
     }
@@ -314,7 +320,7 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
             && lhs.directory.utf8.elementsEqual(rhs.directory.utf8)
             && lhs.effectiveDirectory.map { Data($0.utf8) } == rhs.effectiveDirectory.map { Data($0.utf8) }
             && lhs.reason.utf8.elementsEqual(rhs.reason.utf8)
-            && lhs.codexThreadID == rhs.codexThreadID
+            && lhs.codexThreadID == rhs.codexThreadID && lhs.approvalSession == rhs.approvalSession
             && lhs.workingDirectoryIdentity == rhs.workingDirectoryIdentity && lhs.submittedAt == rhs.submittedAt
     }
 }
@@ -463,6 +469,8 @@ public struct RequestRecord: Equatable, Identifiable, Sendable {
     public let completion: RequestCompletion?
     public let score: ScoreState
     public let automaticScore: ScoreState
+
+    public internal(set) var approvalRuleID: UUID? = nil
 
     public var id: UUID { request.id }
     public var result: RequestResult { RequestResult(id: id, state: state, completion: completion) }

@@ -11,11 +11,15 @@ public enum RequestStoreChange: Equatable, Sendable {
 
 public final class RequestStore: Sendable {
     private let database: Mutex<SQLiteDatabase>
+    private let authority: Mutex<(any ApprovalRuleAuthority)?>
+    private let acceptingRules = Atomic(true)
+    private let ruleAssessmentModel = Mutex<String?>(nil)
     private let clock: @Sendable () -> Date
     private let onChange: @Sendable (RequestStoreChange) -> Void
 
     public init(
         databaseURL: URL,
+        ruleAuthority: (any ApprovalRuleAuthority)? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
         onChange: @escaping @Sendable (RequestStoreChange) -> Void = { _ in }
     ) throws {
@@ -29,6 +33,7 @@ public final class RequestStore: Sendable {
             END;
             """)
         self.database = Mutex(database)
+        self.authority = Mutex(ruleAuthority)
         self.clock = clock
         self.onChange = onChange
     }
@@ -134,6 +139,68 @@ public final class RequestStore: Sendable {
         return removed
     }
 
+    public func configureRuleAuthority(_ value: any ApprovalRuleAuthority) {
+        authority.withLock { $0 = value }
+    }
+
+    public func setRuleAssessmentModel(_ model: String?) {
+        ruleAssessmentModel.withLock { $0 = model?.isEmpty == false ? model : nil }
+    }
+
+    public func stopAutoApprovals() {
+        database.withLock { _ in acceptingRules.store(false, ordering: .relaxed) }
+    }
+
+    public func approvalRules() throws -> [ApprovalRule] {
+        try database.withLock { try $0.read("SELECT definition FROM approval_rules ORDER BY rowid", [], Self.decodeRule) }
+    }
+
+    private static func decodeRule(_ row: SQLiteRow) throws -> ApprovalRule {
+        guard let data = row.blob(0) else { throw RequestStoreError.corruptStorage }
+        return try JSONDecoder().decode(ApprovalRule.self, from: data)
+    }
+
+    public func saveRule(for reviewed: RequestSnapshot, regex: String?, thisSession: Bool) throws {
+        let rule = try ApprovalRule(request: reviewed, regex: regex, thisSession: thisSession)
+        let data = try JSONEncoder().encode(rule)
+        try database.withLock { database in
+            try database.transaction {
+                guard let current = try Self.request(reviewed.id, in: database),
+                      current.state == .pending, current.request == reviewed else { throw RequestStoreError.reviewChanged }
+                guard try Self.activeBinding(reviewed.binding.id, in: database) == reviewed.binding else {
+                    throw RequestStoreError.bindingChanged
+                }
+                guard let authority = authority.withLock({ $0 }) else {
+                    throw RequestStoreError.invalidRequest("Rule authorization storage is unavailable.")
+                }
+                let existing = try database.read(Self.rulesForBinding, [.text(rule.bindingID), .integer(Int64(rule.revision))], Self.decodeRule)
+                if try existing.contains(where: { try $0.hasSamePolicy(as: rule) && authority.permits($0) }) { return }
+                try database.write("INSERT INTO approval_rules(id, binding, revision, definition) VALUES (?, ?, ?, ?)",
+                                   [.text(rule.id.uuidString), .text(rule.bindingID), .integer(Int64(rule.revision)), .blob(data)])
+                try authority.grant(rule)
+            }
+        }
+    }
+
+    public func revokeRule(_ rule: ApprovalRule) throws {
+        let id = rule.id
+        let returned = try database.withLock { database in
+            try database.transaction {
+                guard let authority = authority.withLock({ $0 }) else {
+                    throw RequestStoreError.invalidRequest("Rule authorization storage is unavailable.")
+                }
+                try authority.revoke(rule)
+                try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(id.uuidString)])
+                return try database.read("""
+                    UPDATE requests SET state = 'pending', approval_rule = NULL
+                    WHERE state = 'approved' AND approval_rule = ? RETURNING id
+                    """, [.text(id.uuidString)], Self.decodeID)
+            }
+        }
+        for requestID in returned { onChange(.submitted(requestID)) }
+        if !returned.isEmpty { onChange(.recoveredExecutions) }
+    }
+
     public func existingSubmission(_ request: SubmitRequest) throws -> RequestResult? {
         try validate(request)
         let digest = RequestReceipt.digest(request.receipt)
@@ -144,7 +211,8 @@ public final class RequestStore: Sendable {
         _ request: SubmitRequest,
         workingDirectoryIdentity: WorkingDirectoryIdentity,
         effectiveDirectory: String? = nil,
-        inspectedCommand: CommandInspection? = nil
+        inspectedCommand: CommandInspection? = nil,
+        onAutoApproval: (@Sendable (RequestSnapshot, ApprovalRule) -> Void)? = nil
     ) throws -> RequestResult {
         try validate(request)
         if let inspectedCommand, request.command?.utf8.elementsEqual(inspectedCommand.command.utf8) != true {
@@ -152,10 +220,10 @@ public final class RequestStore: Sendable {
         }
         let digest = RequestReceipt.digest(request.receipt)
         let submittedAt = clock()
-        let (result, inserted) = try database.withLock { database in
+        let (result, inserted, automatic): (RequestResult, Bool, (RequestSnapshot, ApprovalRule)?) = try database.withLock { database in
             try database.transaction {
                 if let existing = try Self.existingSubmission(request, digest: digest, in: database) {
-                    return (existing, false)
+                    return (existing, false, nil)
                 }
                 let binding = try Self.resolveBinding(request, inspected: inspectedCommand?.executable, in: database)
                 let (executable, origin) = try Self.resolveCommand(
@@ -177,11 +245,48 @@ public final class RequestStore: Sendable {
                 if request.codexEnvironment != nil {
                     try database.write("INSERT INTO codex_notices (request_id) VALUES (?)", [.text(id.uuidString)])
                 }
-                return (RequestResult(id: id, state: .pending, completion: nil), true)
+                if onAutoApproval != nil, acceptingRules.load(ordering: .relaxed), let authority = authority.withLock({ $0 }) {
+                    let snapshot = RequestSnapshot(
+                        id: id, binding: binding, executable: executable, origin: origin,
+                        startedAs: executable.startName(for: request.command), arguments: request.arguments,
+                        directory: request.directory, effectiveDirectory: effectiveDirectory, reason: request.reason,
+                        codexThreadID: request.codexThreadID, workingDirectoryIdentity: workingDirectoryIdentity,
+                        submittedAt: Date(timeIntervalSince1970: submittedAt.timeIntervalSince1970),
+                        approvalSession: ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
+                    )
+                    if let matched = try Self.matchRule(snapshot, authority: authority, database: database) {
+                        let model = ruleAssessmentModel.withLock { $0 }
+                        try database.write("""
+                            UPDATE requests SET state = 'approved', approval_rule = ?,
+                                automatic_score_model = ?, automatic_score_revision = ? WHERE id = ?
+                            """, [.text(matched.id.uuidString), model.map(SQLiteValue.text) ?? .null,
+                                  .integer(model == nil ? 0 : 1), .text(id.uuidString)])
+                        return (RequestResult(id: id, state: .approved, completion: nil), true, (snapshot, matched))
+                    }
+                }
+                return (RequestResult(id: id, state: .pending, completion: nil), true, nil)
             }
         }
-        if inserted { onChange(.submitted(result.id)) }
+        if let automatic {
+            onChange(.stateChanged(result.id))
+            onAutoApproval?(automatic.0, automatic.1)
+        } else if inserted { onChange(.submitted(result.id)) }
         return result
+    }
+
+    private static let rulesForBinding = "SELECT definition FROM approval_rules WHERE binding = ? AND revision = ? ORDER BY rowid"
+
+    private static func matchRule(_ snapshot: RequestSnapshot, authority: any ApprovalRuleAuthority,
+                                  database: SQLiteDatabase) throws -> ApprovalRule? {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(100))
+        var encodedCommand: String?
+        return try database.firstMatch(rulesForBinding, [.text(snapshot.binding.id), .integer(Int64(snapshot.binding.revision))],
+                                       while: { ContinuousClock.now < deadline }) { row in
+            let rule = try decodeRule(row)
+            if case .regex = rule.match, encodedCommand == nil { encodedCommand = ApprovalRule.command(snapshot) }
+            guard rule.matches(snapshot, command: encodedCommand ?? ""), (try? authority.permits(rule)) == true else { return nil }
+            return rule
+        }
     }
 
     public func result(receipt: String) throws -> RequestResult {
@@ -259,15 +364,16 @@ public final class RequestStore: Sendable {
         return denied
     }
 
-    public func claim(_ reviewed: RequestSnapshot) throws -> ExecutionClaim? {
+    public func claim(_ reviewed: RequestSnapshot, ruleID: UUID? = nil) throws -> ExecutionClaim? {
         let (claim, changed): (ExecutionClaim?, Bool) = try database.withLock { database in
             try database.transaction {
                 let id = SQLiteValue.text(reviewed.id.uuidString)
-                guard let current = try Self.request(reviewed.id, in: database), current.state == .approved else {
+                guard let current = try Self.request(reviewed.id, in: database), current.state == .approved,
+                      current.approvalRuleID == ruleID else {
                     return (nil, false)
                 }
                 guard current.request == reviewed else {
-                    try database.write("UPDATE requests SET state = 'pending' WHERE id = ?", [id])
+                    try database.write("UPDATE requests SET state = 'pending', approval_rule = NULL WHERE id = ?", [id])
                     return (nil, true)
                 }
                 let claimID = UUID()
@@ -322,7 +428,7 @@ public final class RequestStore: Sendable {
                     """,
                     [.blob(completion)]
                 )
-                let pending = try database.write("UPDATE requests SET state = 'pending' WHERE state = 'approved'")
+                let pending = try database.write("UPDATE requests SET state = 'pending', approval_rule = NULL WHERE state = 'approved'")
                 return unknown + pending
             }
         }
@@ -389,6 +495,26 @@ public final class RequestStore: Sendable {
         }
     }
 
+    public func unfinishedRuleAssessments() throws -> [RequestRecord] {
+        try database.withLock {
+            try $0.read(Self.recordSQL + " WHERE approval_rule IS NOT NULL AND automatic_score_revision > 0 AND automatic_score_completion IS NULL",
+                        [], Self.decodeRecord)
+        }
+    }
+
+    public func beginRuleAssessment(_ id: UUID, model: String?) throws -> ScoreAttempt? {
+        let revision = try database.withLock {
+            try $0.read("""
+                UPDATE requests SET automatic_score_revision = automatic_score_revision + 1,
+                    automatic_score_completion = NULL, automatic_score_model = ?
+                WHERE id = ? AND approval_rule IS NOT NULL RETURNING automatic_score_revision
+                """, [model.map(SQLiteValue.text) ?? .null, .text(id.uuidString)], { $0.integer(0) }).first
+        }
+        guard let revision else { return nil }
+        onChange(.scoresChanged)
+        return ScoreAttempt(requestID: id, revision: revision)
+    }
+
     public func beginScore(_ id: UUID, kind: ScoreKind = .secondOpinion, model: String? = nil) throws -> Int? {
         try beginScores([id], kind: kind, model: model).first?.revision
     }
@@ -443,11 +569,12 @@ public final class RequestStore: Sendable {
             denialUpdate = ""
             denialValue = []
         }
+        let eligible = kind == .automatic ? "(state = 'pending' OR approval_rule IS NOT NULL)" : "state = 'pending'"
         let finished = try database.withLock {
             try $0.write(
                 """
                 UPDATE requests SET \(score)_completion = ?\(denialUpdate)
-                WHERE id = ? AND state = 'pending' AND \(score)_revision = ? AND \(score)_completion IS NULL
+                WHERE id = ? AND \(eligible) AND \(score)_revision = ? AND \(score)_completion IS NULL
                 """,
                 [.blob(completion)] + denialValue + [.text(id.uuidString), .integer(Int64(revision))]
             ) == 1
@@ -500,7 +627,7 @@ public final class RequestStore: Sendable {
     private static let recordSQL = """
         SELECT requests.id, state, completion, binding_revision, definition, submission,
                submitted_at, score_revision, score_completion, score_model, score_denial_suggestion,
-               automatic_score_revision, automatic_score_completion, automatic_score_model
+               automatic_score_revision, automatic_score_completion, automatic_score_model, approval_rule
         FROM requests JOIN binding_versions ON binding_versions.id = requests.binding
             AND binding_versions.revision = requests.binding_revision
         """
@@ -584,7 +711,7 @@ public final class RequestStore: Sendable {
             origin: origin, startedAs: startedAs, arguments: stored.arguments, directory: stored.directory,
             effectiveDirectory: stored.effectiveDirectory,
             reason: stored.reason, codexThreadID: stored.codexThreadID, workingDirectoryIdentity: stored.directoryIdentity,
-            submittedAt: Date(timeIntervalSince1970: row.real(6))
+            submittedAt: Date(timeIntervalSince1970: row.real(6)), approvalSession: stored.approvalSession
         )
         return RequestRecord(
             request: snapshot,
@@ -593,7 +720,8 @@ public final class RequestStore: Sendable {
             score: ScoreState(revision: row.integer(7), completion: score, model: row.text(9),
                               denialSuggestion: denialSuggestion),
             automaticScore: ScoreState(revision: row.integer(11), completion: automatic, model: row.text(13),
-                                       denialSuggestion: nil)
+                                       denialSuggestion: nil),
+            approvalRuleID: row.text(14).flatMap(UUID.init(uuidString:))
         )
     }
 
@@ -643,7 +771,7 @@ public final class RequestStore: Sendable {
                 try createCodexNotices(database)
             case 2:
                 try createCodexNotices(database)
-            case 3, 4, 5:
+            case 3, 4, 5, 6:
                 break
             case .some(let version):
                 throw RequestStoreError.unsupportedSchema(version)
@@ -653,9 +781,17 @@ public final class RequestStore: Sendable {
             if let version, version < 4 {
                 try database.execute("ALTER TABLE active_bindings ADD COLUMN description TEXT NOT NULL DEFAULT '';")
             }
-            // Schema 5 stops earlier apps from running a request's command as the binding's executable.
-            if version != 5 {
-                try database.execute("PRAGMA user_version=5;")
+            if let version, version < 6 {
+                try database.execute("""
+                    CREATE TABLE approval_rules (
+                        id TEXT PRIMARY KEY NOT NULL, binding TEXT NOT NULL, revision INTEGER NOT NULL,
+                        definition BLOB NOT NULL,
+                        FOREIGN KEY (binding, revision) REFERENCES binding_versions(id, revision)
+                    ) STRICT;
+                    CREATE INDEX approval_rules_binding ON approval_rules(binding, revision);
+                    ALTER TABLE requests ADD COLUMN approval_rule TEXT;
+                    PRAGMA user_version=6;
+                    """)
             }
         }
     }
@@ -703,6 +839,7 @@ private struct StoredSubmission: Codable {
     let codexThreadID: UUID?
     let codexEnvironment: CodexRoutingEnvironment?
     let directoryIdentity: WorkingDirectoryIdentity
+    let approvalSession: ApprovalSession?
     let command: String?
     let automaticMatch: Bool?
     let executable: PinnedExecutable?
@@ -724,6 +861,7 @@ private struct StoredSubmission: Codable {
         reason = request.reason
         codexThreadID = request.codexThreadID
         codexEnvironment = request.codexEnvironment
+        approvalSession = ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
         directoryIdentity = identity
     }
 
@@ -731,6 +869,7 @@ private struct StoredSubmission: Codable {
         command.map { Data($0.utf8) } == request.command.map { Data($0.utf8) }
             && directory.utf8.elementsEqual(request.directory.utf8)
             && reason.utf8.elementsEqual(request.reason.utf8)
+            && approvalSession == ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
             && codexThreadID == request.codexThreadID
             && codexEnvironment == request.codexEnvironment
             && arguments.count == request.arguments.count
@@ -785,6 +924,9 @@ private func validate(_ request: SubmitRequest) throws {
     }
     guard validText(request.reason, limit: StagefrightLimits.reasonBytes) else {
         throw RequestStoreError.invalidRequest("A nonempty reason within the size limit is required.")
+    }
+    if let key = request.sessionKey, request.codexThreadID == nil || !RequestReceipt.isValid(key) {
+        throw RequestStoreError.invalidRequest("Invalid session key or missing thread ID.")
     }
     if let context = request.codexEnvironment {
         guard request.codexThreadID != nil, absolutePath(context.home), absolutePath(context.codexHome) else {

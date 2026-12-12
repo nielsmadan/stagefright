@@ -10,6 +10,7 @@ private enum SceneID: String, CaseIterable, Decodable {
     case retired = "inbox.retired", result = "inbox.result"
     case opening = "inbox.opening", empty = "inbox.empty", firstRun = "inbox.first-run", unavailable = "inbox.unavailable"
     case denial = "denial.draft", configured = "bindings.configured", noBindings = "bindings.empty"
+    case ruleEditor = "rules.editor", savedRules = "rules.configured"
     case off = "notifications.off", denied = "notifications.denied", shortcuts = "shortcuts.unregistered"
 }
 
@@ -169,7 +170,7 @@ private struct ScenarioView: View {
         self.navigate = navigate
         let delegate = StagefrightDelegate()
         delegate.shortcuts = ReviewShortcuts(store: FixtureShortcutStore()) {}
-        let hasQueue = [.selected, .long, .assessing, .denial, .retired, .result].contains(id)
+        let hasQueue = [.selected, .long, .assessing, .denial, .retired, .result, .ruleEditor].contains(id)
         let activity = id == .result ? WorkbenchFixtures.result : nil
         let examples = hasQueue ? WorkbenchFixtures.requests(long: id == .long, assessing: id == .assessing, denial: id == .denial) : []
         let bindings = [.firstRun, .noBindings].contains(id) ? [] : WorkbenchFixtures.bindings
@@ -196,6 +197,10 @@ private struct ScenarioView: View {
                                                suggestedReason: record.score.denialSuggestion ?? ""),
                             model: delegate.model, submit: { _ in navigate(.selected) }, cancel: { navigate(.selected) })
             }
+        case .ruleEditor:
+            if let record = delegate.model.selected { ApprovalRuleEditor(model: delegate.model, request: record.request) }
+        case .savedRules:
+            settingsPane { ApprovalRulesSettings(model: delegate.model) }
         case .configured, .noBindings:
             settingsPane { BindingSettings(model: delegate.model) }
         case .off, .denied:

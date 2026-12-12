@@ -9,10 +9,12 @@ struct MCPServer {
 
     let client: Client
     let environment: [String: String]
+    private let sessionKey: String?
     private var protocolVersion: String?
     private var isCodex = false
 
-    init(client: Client, environment: [String: String]) {
+    init(client: Client, environment: [String: String], sessionKey: String? = nil) {
+        self.sessionKey = sessionKey
         self.client = client
         self.environment = environment
     }
@@ -170,7 +172,7 @@ struct MCPServer {
             reply = client.submit(
                 binding: arguments["binding"] as? String, command: arguments["command"] as? String,
                 arguments: argv, directory: directory, reason: reason,
-                receipt: arguments["receipt"] as? String, threadID: thread,
+                receipt: arguments["receipt"] as? String, threadID: thread, sessionKey: thread == nil ? nil : sessionKey,
                 codexEnvironment: thread.flatMap { _ in
                     CodexRoutingEnvironment.configured(
                         environment: environment, accountHome: FileManager.default.homeDirectoryForCurrentUser.path

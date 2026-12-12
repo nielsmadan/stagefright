@@ -14,6 +14,11 @@ package enum WorkbenchFixtures {
         return ConfiguredBinding(version: BindingVersion(definition: definition, revision: 1), description: description)
     }
 
+    package static var rules: [ApprovalRule] {
+        let request = requests(long: false, assessing: false, denial: false)[1].request
+        return [try! ApprovalRule(request: request, regex: nil, thisSession: false)]
+    }
+
     package static var result: RequestRecord {
         let example = requests(long: false, assessing: false, denial: false)[0]
         return RequestRecord(request: example.request, state: .failed,

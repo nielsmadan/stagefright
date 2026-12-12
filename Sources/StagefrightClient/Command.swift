@@ -45,8 +45,9 @@ public enum StagefrightCommand {
                 ), to: output)
             case .result(let receipt):
                 return try write(client.result(receipt: receipt), to: output)
-            case .mcp:
-                var server = MCPServer(client: client, environment: environment)
+            case .mcp(let keyFile):
+                let sessionKey = try keyFile.map { try SessionKeyFile.read(path: $0) }
+                var server = MCPServer(client: client, environment: environment, sessionKey: sessionKey)
                 try server.run(input: input, output: output)
             }
             return 0
@@ -64,7 +65,7 @@ public enum StagefrightCommand {
                              [--directory PATH] [--receipt TOKEN] -- [ARG ...]
           stagefright result TOKEN
           stagefright receipt
-          stagefright mcp
+          stagefright mcp [--session-key-file PATH]
           stagefright --help
 
         Submit returns JSON with a receipt and the current state without waiting for review.
@@ -88,7 +89,7 @@ enum Command: Equatable {
     case receipt
     case submit(binding: String?, command: String?, arguments: [String], directory: String, reason: String, receipt: String?)
     case result(String)
-    case mcp
+    case mcp(keyFile: String?)
 
     init(arguments: [String], workingDirectory: String) throws {
         guard let name = arguments.first else {
@@ -126,7 +127,9 @@ enum Command: Equatable {
         case "result" where options.count == 1:
             self = .result(options[options.startIndex])
         case "mcp" where options.isEmpty:
-            self = .mcp
+            self = .mcp(keyFile: nil)
+        case "mcp" where options.count == 2 && options.first == "--session-key-file":
+            self = .mcp(keyFile: options.last)
         case "result":
             throw Usage("Result requires one receipt.")
         default:
