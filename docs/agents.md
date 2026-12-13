@@ -55,14 +55,13 @@ The `submit` tool takes a `binding`, a `command` or both, an array named `argume
 
 ## Session-specific auto-approval
 
-A session grant uses both Codex’s thread UUID and a private key dedicated to that session. The usual Flyrail registration supports **Any session** rules. To enable **This session**, keep that registration and override the helper arguments for one Codex launch. Run the following in your own terminal. Choose a directory on the MCP host that the agent’s shell and other agents cannot read. Keep key files outside repositories, shared MCP configurations, and agent-accessible state.
+A session grant uses both Codex’s thread UUID and a private key dedicated to that session. The usual Flyrail registration supports **Any session** rules. To enable **This session**, keep that registration and override the helper arguments for one Codex launch. Run the following in your own terminal. Replace the example directory with an existing directory on the MCP host that the agent’s shell and other agents cannot read. Keep key files outside repositories, shared MCP configurations, and agent-accessible state.
 
 ```sh
 sf="/Applications/Stagefright.app/Contents/Helpers/stagefright"
-key_dir="$HOME/.stagefright-session-keys"
-mkdir -p -m 700 "$key_dir"
-key_file="$(mktemp "$key_dir/session.XXXXXXXX")"
-"$sf" receipt > "$key_file"
+key_dir='/absolute/path/to/your/private/directory'
+key_file="$(mktemp "$key_dir/session.XXXXXXXX")" &&
+  "$sf" receipt > "$key_file"
 mcp_args="mcp_servers.stagefright.args=[\"mcp\",\"--session-key-file\",\"$key_file\"]"
 codex -c "$mcp_args"
 ```

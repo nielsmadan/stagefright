@@ -7,6 +7,7 @@ struct ReviewWindow: View {
     var showsStartupProgress = true
     var openBindingSettings: (() -> Void)?
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     @State private var isKey = false
 
     private var model: ReviewModel { delegate.model }
@@ -54,7 +55,10 @@ struct ReviewWindow: View {
             )
         }
         .sheet(item: Binding(get: { model.presentedResult }, set: { if $0 == nil { model.closeResult() } })) { result in
-            ResultSheet(record: result, close: model.closeResult)
+            ResultSheet(record: result, model: model, viewRule: { id in
+                model.revealRule(id)
+                openSettings()
+            }, close: model.closeResult)
         }
         .alert("Stagefright", isPresented: Binding(
             get: { model.actionError != nil },
@@ -98,19 +102,17 @@ struct ReviewWindow: View {
                 if let activity = model.latestActivity, activity.state.isTerminal {
                     Button(action: model.showLatestResult) {
                         HStack {
-                            Label(activity.request.binding.id + " · " + activity.state.displayName, systemImage: activity.state.symbol)
-                                .lineLimit(1)
+                            activityLabel(activity)
                             Spacer()
                             Image(systemName: "chevron.right")
                         }
                     }
                     .buttonStyle(.borderless)
                     .help("View latest result")
-                    .accessibilityLabel("View latest result for \(activity.request.binding.id), \(activity.state.displayName)")
+                    .accessibilityHint("View latest result")
                 }
                 if let activity = model.latestActivity, !activity.state.isTerminal {
-                    Label(activity.request.binding.id + " · " + activity.state.displayName, systemImage: activity.state.symbol)
-                        .font(.caption)
+                    activityLabel(activity)
                 }
                 HStack {
                     settingsLink { Label("Settings", systemImage: "gearshape") }
@@ -127,6 +129,18 @@ struct ReviewWindow: View {
             .foregroundStyle(.secondary)
         }
         .background(.regularMaterial)
+    }
+
+    private func activityLabel(_ activity: RequestRecord) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(activity.request.binding.id).lineLimit(1)
+                Text((activity.approvalRuleID == nil ? "" : "Auto-approved · ") + activity.state.displayName)
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+        } icon: {
+            Image(systemName: activity.state.symbol)
+        }
     }
 
     @ViewBuilder
@@ -165,7 +179,10 @@ struct ReviewWindow: View {
         if let message = model.startupError ?? model.queueError {
             ContentUnavailableView("Review unavailable", systemImage: "exclamationmark.triangle", description: Text(message))
         } else if let record = model.selected, let presentation = model.selection.presentation {
-            RequestDetail(record: record, presentation: presentation, delegate: delegate)
+            RequestDetail(record: record, presentation: presentation, delegate: delegate, viewRule: { id in
+                model.revealRule(id)
+                openSettings()
+            })
                 .id(presentation)
                 .onAppear { model.setPresented(true, for: presentation) }
                 .onDisappear { model.setPresented(false, for: presentation) }
@@ -223,6 +240,7 @@ private struct RequestDetail: View {
     let record: RequestRecord
     let presentation: ReviewSelection.Presentation
     let delegate: StagefrightDelegate
+    let viewRule: (UUID) -> Void
 
     private var model: ReviewModel { delegate.model }
     private var request: RequestSnapshot { record.request }
@@ -243,8 +261,6 @@ private struct RequestDetail: View {
                     }
                     scoring
                     exactTarget
-                    Button("Create Auto-Approval Rule…") { model.prepareRule(presentation) }
-                        .disabled(!model.canApprove(presentation))
                     Color.clear
                         .frame(height: 1)
                         .onScrollVisibilityChange(threshold: 0.5) { model.setEndVisible($0, for: presentation) }
@@ -384,16 +400,41 @@ private struct RequestDetail: View {
         }
     }
 
+    private var ruleActions: some View {
+        HStack(spacing: 8) {
+            Button("Auto-approve similar requests…") { model.prepareRule(presentation) }
+                .disabled(!model.canApprove(presentation))
+            if model.scoring?.offersSecondOpinion == true {
+                actionButton("Get Second Opinion", action: .score, disabled: record.score.isPending)
+            }
+        }
+    }
+
+    private var decisions: some View {
+        HStack(spacing: 8) {
+            actionButton("Deny…", action: .deny)
+            actionButton("Approve & Run", action: .approve)
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
     private var actions: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                if model.scoring?.offersSecondOpinion == true {
-                    actionButton("Get Second Opinion", action: .score, disabled: record.score.isPending)
+            if let saved = model.savedRulesByRequest[record.id] {
+                HStack {
+                    Label(saved.session == nil
+                          ? "Rule saved for any session. This request is still pending."
+                          : "Rule saved for this session. This request is still pending.", systemImage: "checkmark.circle")
+                    Spacer()
+                    Button("View rule") { viewRule(saved.id) }
+                }.font(.callout)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { ruleActions.fixedSize(); Spacer(); decisions.fixedSize() }
+                VStack(alignment: .leading, spacing: 6) {
+                    ruleActions
+                    HStack { Spacer(); decisions }
                 }
-                Spacer()
-                actionButton("Deny…", action: .deny)
-                actionButton("Approve & Run", action: .approve)
-                    .buttonStyle(.borderedProminent)
             }
             if let problem = model.bindingProblem(for: request) {
                 Label(problem + " Approval is unavailable.", systemImage: "exclamationmark.triangle")
@@ -403,7 +444,7 @@ private struct RequestDetail: View {
                 Text("Preview only. Review actions and command execution are disabled.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if model.bindingProblem(for: request) == nil && !model.selection.isEndVisible {
-                Text("Scroll through the exact command to enable approval.")
+                Text("Scroll through the exact command to approve it or create a rule.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -566,17 +607,28 @@ private struct CommandSummary: View {
 
 private struct ResultSheet: View {
     let record: RequestRecord
+    let model: ReviewModel
+    let viewRule: (UUID) -> Void
     let close: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(record.state.displayName, systemImage: record.state.symbol).font(.title2.weight(.semibold))
             CommandSummary(request: record.request)
-            if let rule = record.approvalRuleID { Text("Auto-approved by rule \(rule.uuidString)").font(.caption) }
             Text(record.id.uuidString.lowercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let id = record.approvalRuleID {
+                        Label("Auto-approved", systemImage: "checkmark.shield").font(.headline)
+                        if let rule = model.rules.first(where: { $0.id == id }) {
+                            ApprovalRuleSummary(rule: rule)
+                            Button("View rule") { viewRule(id) }
+                        } else {
+                            Text(model.rulesError ?? "The original rule is no longer available.")
+                            Text(id.uuidString).font(.caption.monospaced())
+                        }
+                    }
                     if record.approvalRuleID != nil, let score = record.automaticScore.assessment {
                         Text("Automatic assessment · \(score.risk.rawValue) risk · \(score.recommendation.rawValue)")
                     }

@@ -172,8 +172,9 @@ private extension RequestStore {
     let original = try store.admit(seed, workingDirectoryIdentity: sampleDirectoryIdentity)
     #expect(throws: RequestStoreError.receiptConflict) { try store.existingSubmission(submission(nil)) }
     let reviewed = try store.reviewed(original.id)
-    try store.saveRule(for: reviewed, regex: nil, thisSession: false)
-    try store.saveRule(for: reviewed, regex: nil, thisSession: false)
+    let first = try store.saveRule(for: reviewed, regex: nil, thisSession: false)
+    let duplicate = try store.saveRule(for: reviewed, regex: nil, thisSession: false)
+    #expect(duplicate.id == first.id)
     let rules = try store.approvalRules()
     #expect(rules.count == 1)
     let rule = try #require(rules.first)

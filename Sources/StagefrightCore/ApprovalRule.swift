@@ -100,7 +100,7 @@ public struct ApprovalRule: Identifiable, Codable, Sendable {
         command(name: request.startedAs ?? request.executable.name, arguments: request.arguments)
     }
 
-    static func command(name: String, arguments: [String]) -> String {
+    package static func command(name: String, arguments: [String]) -> String {
         let hex = Array("0123456789ABCDEF".utf8)
         return ([name] + arguments).map { argument in
             if argument.isEmpty { return "''" }

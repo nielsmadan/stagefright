@@ -3,28 +3,31 @@ import StagefrightBroker
 import StagefrightCore
 import SwiftUI
 
+enum SettingsTab: Hashable { case bindings, rules, notifications, shortcuts, agents, scoring }
+
 struct StagefrightSettings: View {
     let delegate: StagefrightDelegate
 
     var body: some View {
-        TabView {
+        @Bindable var model = delegate.model
+        TabView(selection: $model.settingsTab) {
             BindingSettings(model: delegate.model)
-                .tabItem { Label("Bindings", systemImage: "key") }
+                .tabItem { Label("Bindings", systemImage: "key") }.tag(SettingsTab.bindings)
             ApprovalRulesSettings(model: delegate.model)
-                .tabItem { Label("Rules", systemImage: "checkmark.shield") }
+                .tabItem { Label("Rules", systemImage: "checkmark.shield") }.tag(SettingsTab.rules)
             if let notifications = delegate.notifications {
                 RequestNotificationSettings(notifications: notifications)
-                    .tabItem { Label("Notifications", systemImage: "bell") }
+                    .tabItem { Label("Notifications", systemImage: "bell") }.tag(SettingsTab.notifications)
             }
             ShortcutSettings(shortcuts: delegate.shortcuts)
-                .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+                .tabItem { Label("Shortcuts", systemImage: "keyboard") }.tag(SettingsTab.shortcuts)
             if let runtime = delegate.model.runtime {
                 AgentSettings(runtime: runtime)
-                    .tabItem { Label("Agents", systemImage: "person.badge.key") }
+                    .tabItem { Label("Agents", systemImage: "person.badge.key") }.tag(SettingsTab.agents)
             }
             if let scoring = delegate.model.scoring {
                 ScoringSettings(controller: scoring)
-                    .tabItem { Label("Scoring", systemImage: "sparkles") }
+                    .tabItem { Label("Scoring", systemImage: "sparkles") }.tag(SettingsTab.scoring)
             }
         }
         .scenePadding()

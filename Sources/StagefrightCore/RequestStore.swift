@@ -160,10 +160,11 @@ public final class RequestStore: Sendable {
         return try JSONDecoder().decode(ApprovalRule.self, from: data)
     }
 
-    public func saveRule(for reviewed: RequestSnapshot, regex: String?, thisSession: Bool) throws {
+    @discardableResult
+    public func saveRule(for reviewed: RequestSnapshot, regex: String?, thisSession: Bool) throws -> ApprovalRule {
         let rule = try ApprovalRule(request: reviewed, regex: regex, thisSession: thisSession)
         let data = try JSONEncoder().encode(rule)
-        try database.withLock { database in
+        return try database.withLock { database in
             try database.transaction {
                 guard let current = try Self.request(reviewed.id, in: database),
                       current.state == .pending, current.request == reviewed else { throw RequestStoreError.reviewChanged }
@@ -174,10 +175,11 @@ public final class RequestStore: Sendable {
                     throw RequestStoreError.invalidRequest("Rule authorization storage is unavailable.")
                 }
                 let existing = try database.read(Self.rulesForBinding, [.text(rule.bindingID), .integer(Int64(rule.revision))], Self.decodeRule)
-                if try existing.contains(where: { try $0.hasSamePolicy(as: rule) && authority.permits($0) }) { return }
+                if let saved = try existing.first(where: { try $0.hasSamePolicy(as: rule) && authority.permits($0) }) { return saved }
                 try database.write("INSERT INTO approval_rules(id, binding, revision, definition) VALUES (?, ?, ?, ?)",
                                    [.text(rule.id.uuidString), .text(rule.bindingID), .integer(Int64(rule.revision)), .blob(data)])
                 try authority.grant(rule)
+                return rule
             }
         }
     }

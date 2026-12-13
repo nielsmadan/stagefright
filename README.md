@@ -26,7 +26,7 @@ receipt=$("$sf" receipt)
   --receipt "$receipt" -- --version
 ```
 
-To allow repeated commands, choose **Create Auto-Approval Rule** on a pending request. Match exact arguments or a full-command regular expression, across all callers or one paired Codex session. Manage the saved rules in **Settings → Rules**. [Auto-approval rules](docs/review.md#auto-approve-future-commands)
+To allow repeated commands, choose **Auto-approve similar requests…** in the footer of a pending request. Match exact arguments or a full-command regular expression, across all callers or one paired Codex session. Manage the saved rules in **Settings → Rules**. [Auto-approval rules](docs/review.md#auto-approve-future-commands)
 
 The counter shows the number of pending requests. Press **Control–Shift–Command–R** to open the review window. Use **Command–Up/Down** to select a request, **Command–Return** to approve, or **Command–D** to edit a denial. Retrieve the outcome with `"$sf" result "$receipt"`.
 

@@ -26,6 +26,14 @@ func ruleEditorSavesFutureApprovalsAndRevocationSurvivesRestart() async throws {
     try model.saveRule(draft, regex: nil, thisSession: false)
     #expect(try fixture.result(seed.receipt).state == .pending)
     let rule = try #require(model.rules.first)
+    #expect(model.savedRulesByRequest[seed.result.id]?.id == rule.id)
+    model.revealRule(rule.id)
+    #expect(model.settingsTab == .rules)
+    #expect(model.expandedRuleID == rule.id)
+    let firstReveal = model.ruleRevealGeneration
+    model.revealRule(rule.id)
+    #expect(model.expandedRuleID == rule.id)
+    #expect(model.ruleRevealGeneration != firstReveal)
     model.stopReviewing()
     await runtime.beginShutdown().value
 

@@ -40,6 +40,10 @@ final class ReviewModel {
     private(set) var settingsError: String?
     private(set) var rules: [ApprovalRule] = []
     private(set) var rulesError: String?
+    private(set) var savedRulesByRequest: [UUID: ApprovalRule] = [:]
+    var settingsTab = SettingsTab.bindings
+    var expandedRuleID: UUID?
+    private(set) var ruleRevealGeneration: UInt64 = 0
     private(set) var ruleDraft: RequestSnapshot?
     private(set) var denialDraft: DenialDraft?
     private(set) var presentedResult: RequestRecord?
@@ -185,14 +189,24 @@ final class ReviewModel {
 
     func saveRule(_ request: RequestSnapshot, regex: String?, thisSession: Bool) throws {
         guard let runtime, ruleDraft == request else { throw RequestStoreError.reviewChanged }
-        try runtime.store.saveRule(for: request, regex: regex, thisSession: thisSession)
+        let saved = try runtime.store.saveRule(for: request, regex: regex, thisSession: thisSession)
+        savedRulesByRequest[request.id] = saved
         closeRule()
         refreshRules()
     }
 
     func revokeRule(_ rule: ApprovalRule) throws {
         try runtime?.broker.revokeRule(rule)
+        savedRulesByRequest = savedRulesByRequest.filter { $0.value.id != rule.id }
+        if expandedRuleID == rule.id { expandedRuleID = nil }
         refreshRules()
+    }
+
+    func revealRule(_ id: UUID) {
+        settingsTab = .rules
+        expandedRuleID = id
+        ruleRevealGeneration &+= 1
+        closeResult()
     }
 
     func refreshRules() {
@@ -247,6 +261,10 @@ final class ReviewModel {
                 selection.invalidatePresentation()
             }
             if let ruleDraft, !pending.contains(where: { $0.request == ruleDraft }) { self.ruleDraft = nil }
+            if !savedRulesByRequest.isEmpty {
+                let pendingIDs = Set(pending.map(\.id))
+                savedRulesByRequest = savedRulesByRequest.filter { pendingIDs.contains($0.key) }
+            }
             queue = pending
             queueError = nil
             if denialDraft?.presentation != selection.presentation { denialDraft = nil }

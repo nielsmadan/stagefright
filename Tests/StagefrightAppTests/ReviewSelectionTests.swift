@@ -71,3 +71,47 @@ import Testing
     let prefix = #""gh" "" "a\x20b" "a" "b" "\u{202E}" "#
     #expect(ReviewText.command(executable: "/opt/tools/gh", arguments: arguments) == prefix + ReviewText.literal(String(repeating: "z", count: 64)) + "… …")
 }
+
+@Test func ruleEditorRequiresAnExplicitGlobalGrantOrAVerifiedSession() {
+    var unpaired = RuleEditorDraft(command: "gh pr view 42", hasSession: false)
+    #expect(!unpaired.canSave(.matches))
+    unpaired.scope = .any
+    #expect(unpaired.canSave(.matches))
+
+    var paired = RuleEditorDraft(command: "gh pr view 42", hasSession: true)
+    #expect(paired.scope == .session)
+    #expect(!paired.canSave(.matches))
+    paired.verifiedKey = true
+    #expect(paired.canSave(.matches))
+}
+
+@Test func regexPreviewSeparatesSyntaxErrorsFromWholeCommandMisses() {
+    var draft = RuleEditorDraft(command: "gh pr view 42", hasSession: false)
+    draft.scope = .any
+    draft.regex = true
+    draft.pattern = "gh pr view ["
+    #expect(draft.test(draft.command) == .invalid("Invalid regular expression."))
+    #expect(!draft.canSave(draft.test(draft.command)))
+    draft.pattern = "gh pr view [0-9]+"
+    #expect(draft.canSave(draft.test(draft.command)))
+    #expect(draft.test("gh pr view 13") == .matches)
+    #expect(draft.test("gh pr view 13 --json files") == .misses)
+    draft.pattern = "gh pr list"
+    #expect(draft.test(draft.command) == .misses)
+    #expect(!draft.canSave(draft.test(draft.command)))
+}
+
+@Test func regexExampleMatchesTheEncodedArguments() throws {
+    var draft = RuleEditorDraft(command: "echo report plain", hasSession: false)
+    draft.pattern = "echo report [^+ ]+"
+    draft.example = #"["report","one+two"]"#
+    let encoded = try #require(draft.exampleCommand(executable: "echo"))
+    #expect(encoded == #"echo report one\x2Btwo"#)
+    #expect(draft.test(encoded) == .matches)
+    draft.example = #"["", "two words"]"#
+    #expect(draft.exampleCommand(executable: "echo") == #"echo '' two\x20words"#)
+    draft.example = "[]"
+    #expect(draft.exampleCommand(executable: "echo") == "echo")
+    draft.example = "[42]"
+    #expect(draft.exampleCommand(executable: "echo") == nil)
+}

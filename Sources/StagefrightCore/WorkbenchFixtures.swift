@@ -15,8 +15,12 @@ package enum WorkbenchFixtures {
     }
 
     package static var rules: [ApprovalRule] {
-        let request = requests(long: false, assessing: false, denial: false)[1].request
-        return [try! ApprovalRule(request: request, regex: nil, thisSession: false)]
+        var request = requests(long: false, assessing: false, denial: false)[1].request
+        request.approvalSession = ApprovalSession(threadID: request.id, key: String(repeating: "a", count: 64))
+        return [
+            try! ApprovalRule(request: request, regex: nil, thisSession: false),
+            try! ApprovalRule(request: request, regex: "cf --(version|help)", thisSession: true),
+        ]
     }
 
     package static var result: RequestRecord {
