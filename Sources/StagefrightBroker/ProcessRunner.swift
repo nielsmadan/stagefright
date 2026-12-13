@@ -47,6 +47,7 @@ struct SpawnedCommand {
         arguments: [String],
         directory: CheckedDirectory,
         environment: [String: String],
+        validateExpiry: () throws -> Void = {},
         validateBinding: () throws -> Void
     ) throws -> Self {
         let output = try CapturePipe()
@@ -81,6 +82,7 @@ struct SpawnedCommand {
                 try validateBinding()
                 try directory.verifyPath()
                 try executable.verifyPath()
+                try validateExpiry()
                 let result = withExtendedLifetime((directory, executable)) {
                     posix_spawn(&pid, executable.path, &actions, &attributes, argv, envp)
                 }

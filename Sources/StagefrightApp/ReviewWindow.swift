@@ -135,7 +135,7 @@ struct ReviewWindow: View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
                 Text(activity.request.binding.id).lineLimit(1)
-                Text((activity.approvalRuleID == nil ? "" : "Auto-approved · ") + activity.state.displayName)
+                Text((activity.approvalRuleID == nil ? "" : activity.approvalLabel + " · ") + activity.state.displayName)
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
             }
         } icon: {
@@ -413,13 +413,23 @@ private struct RequestDetail: View {
     private var decisions: some View {
         HStack(spacing: 8) {
             actionButton("Deny…", action: .deny)
-            actionButton("Approve & Run", action: .approve)
+            actionButton(request.grantMode == nil ? "Approve & Run" : "Approve once", action: .approve)
                 .buttonStyle(.borderedProminent)
         }
     }
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let mode = request.grantMode {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Requested grant · " + mode.label).font(.headline)
+                    Text(request.approvalSession == nil
+                         ? "Anyone with the private grant handle can repeat this exact command in this directory."
+                         : "Only this paired session can use the grant handle to repeat this exact command in this directory.").font(.callout)
+                    Button("Grant & Run") { model.approve(presentation, grantRequestedScope: true) }
+                        .disabled(!model.canApprove(presentation))
+                }
+            }
             if let saved = model.savedRulesByRequest[record.id] {
                 HStack {
                     Label(saved.session == nil
@@ -620,7 +630,7 @@ private struct ResultSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let id = record.approvalRuleID {
-                        Label("Auto-approved", systemImage: "checkmark.shield").font(.headline)
+                        Label(record.approvalLabel, systemImage: "checkmark.shield").font(.headline)
                         if let rule = model.rules.first(where: { $0.id == id }) {
                             ApprovalRuleSummary(rule: rule)
                             Button("View rule") { viewRule(id) }
@@ -701,5 +711,13 @@ private extension RequestState {
         case .denied: "xmark.circle"
         case .outcomeUnknown: "questionmark.circle"
         }
+    }
+}
+
+
+private extension RequestRecord {
+    var approvalLabel: String {
+        if let mode = request.grantMode { return "Granted · " + mode.label }
+        return request.grantHandleDigest == nil ? "Auto-approved" : "Approved by grant"
     }
 }

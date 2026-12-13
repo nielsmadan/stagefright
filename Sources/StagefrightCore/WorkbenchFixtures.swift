@@ -30,7 +30,7 @@ package enum WorkbenchFixtures {
                              score: example.score, automaticScore: example.automaticScore)
     }
 
-    package static func requests(long: Bool, assessing: Bool, denial: Bool) -> [RequestRecord] {
+    package static func requests(long: Bool, assessing: Bool, denial: Bool, grantMode: GrantMode? = nil) -> [RequestRecord] {
         let reason = "The change has been verified on staging. Close the tracking issue with a summary."
         let assessment = RequestScore(risk: .medium, recommendation: .review, rationale: "Confirm the issue number before closing it.")
         let inactive = ScoreState(revision: 0, completion: nil, model: nil, denialSuggestion: nil)
@@ -48,7 +48,8 @@ package enum WorkbenchFixtures {
                 id: UUID(uuidString: id)!, binding: binding.version, executable: binding.version.definition.primaryExecutable,
                 origin: .primary, startedAs: nil, arguments: arguments,
                 directory: "/workspace/example", effectiveDirectory: "/workspace/example", reason: reason,
-                codexThreadID: nil, workingDirectoryIdentity: .init(device: 1, inode: 42), submittedAt: Date(timeIntervalSince1970: 1_700_000_000)
+                codexThreadID: nil, workingDirectoryIdentity: .init(device: 1, inode: 42), submittedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                grantMode: grantMode
             )
             return RequestRecord(request: snapshot, state: .pending, completion: nil, score: denial ? secondOpinion : inactive, automaticScore: binding.id == gh.id ? score : inactive)
         }

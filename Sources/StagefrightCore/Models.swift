@@ -194,10 +194,12 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
     public let codexThreadID: UUID?
     public let codexEnvironment: CodexRoutingEnvironment?
 
+    public let grantMode: GrantMode?
+    public let grantHandle: String?
     public let sessionKey: String?
 
     enum CodingKeys: String, CodingKey {
-        case sessionKey, binding, command, arguments, directory, reason, receipt, codexEnvironment
+        case grantMode, grantHandle, sessionKey, binding, command, arguments, directory, reason, receipt, codexEnvironment
         case codexThreadID = "codexThreadId"
     }
 
@@ -210,7 +212,7 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
         receipt: String,
         codexThreadID: UUID? = nil,
         codexEnvironment: CodexRoutingEnvironment? = nil,
-        sessionKey: String? = nil
+        sessionKey: String? = nil, grantMode: GrantMode? = nil, grantHandle: String? = nil
     ) {
         self.binding = binding
         self.command = command
@@ -220,6 +222,8 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
         self.receipt = receipt
         self.codexThreadID = codexThreadID
         self.codexEnvironment = codexEnvironment
+        self.grantMode = grantMode
+        self.grantHandle = grantHandle
         self.sessionKey = sessionKey
     }
 }
@@ -305,6 +309,8 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
     public let workingDirectoryIdentity: WorkingDirectoryIdentity
     public let submittedAt: Date
 
+    public internal(set) var grantMode: GrantMode? = nil
+    package var grantHandleDigest: Data? = nil
     public internal(set) var approvalSession: ApprovalSession? = nil
 
     public var distinctSubmittedDirectory: String? {
@@ -320,6 +326,7 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
             && lhs.directory.utf8.elementsEqual(rhs.directory.utf8)
             && lhs.effectiveDirectory.map { Data($0.utf8) } == rhs.effectiveDirectory.map { Data($0.utf8) }
             && lhs.reason.utf8.elementsEqual(rhs.reason.utf8)
+            && lhs.grantMode == rhs.grantMode && lhs.grantHandleDigest == rhs.grantHandleDigest
             && lhs.codexThreadID == rhs.codexThreadID && lhs.approvalSession == rhs.approvalSession
             && lhs.workingDirectoryIdentity == rhs.workingDirectoryIdentity && lhs.submittedAt == rhs.submittedAt
     }
@@ -388,6 +395,7 @@ public enum RequestCompletion: Codable, Equatable, Sendable {
 }
 
 public struct RequestResult: Codable, Equatable, Identifiable, Sendable {
+    public internal(set) var grantAccepted: Bool? = nil
     public let id: UUID
     public let state: RequestState
     public let completion: RequestCompletion?
@@ -473,7 +481,10 @@ public struct RequestRecord: Equatable, Identifiable, Sendable {
     public internal(set) var approvalRuleID: UUID? = nil
 
     public var id: UUID { request.id }
-    public var result: RequestResult { RequestResult(id: id, state: state, completion: completion) }
+    public var result: RequestResult {
+        let accepted = request.grantMode != nil && state != .pending ? approvalRuleID != nil : nil
+        return RequestResult(grantAccepted: accepted, id: id, state: state, completion: completion)
+    }
 }
 
 public enum RequestStoreError: Error, Equatable, LocalizedError, Sendable {

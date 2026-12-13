@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Security
+import Synchronization
 import StagefrightCore
 import Testing
 @testable import StagefrightBroker
@@ -234,6 +235,30 @@ func legacySnapshotWithoutAnEffectivePathRunsOnlyIfItsSubmittedPathIsPhysical(us
     #expect(try execution(from: output).termination ==
         .notStarted(message: CredentialBrokerError.bindingChanged.localizedDescription))
     #expect(try reopened.bindings().isEmpty)
+}
+
+@Test func timedGrantExpiresDuringCredentialLookup() async throws {
+    let fixture = try BrokerFixture()
+    defer { fixture.remove() }
+    let marker = fixture.directory.appendingPathComponent("started")
+    let binding = try fixture.bind(fixture.executable(body: "touch started"))
+    let keychain = try isolatedKeychain(in: fixture.directory, name: "grant")
+    defer { #expect(SecKeychainDelete(keychain) == errSecSuccess) }
+    let authority = KeychainCredentials(keychain: keychain)
+    try authority.add(fixture.canary, account: binding.definition.credential.keychainAccount)
+    let now = Mutex(Date())
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority, clock: { now.withLock { $0 } })
+    let broker = CredentialBroker(store: store, credentials: ReadOnlyFixtureCredential(value: fixture.canary) {
+        now.withLock { $0 += 60 }
+    })
+    let directory = try CredentialBroker.inspectDirectory(fixture.directory.path)
+    let request = try SubmitRequest(binding: binding.id, arguments: [], directory: fixture.directory.path, reason: "Monitor",
+                                    receipt: RequestReceipt.generate(), grantMode: .duration(seconds: 60), grantHandle: RequestReceipt.generate())
+    let submitted = try store.submit(request, workingDirectoryIdentity: directory.identity, effectiveDirectory: directory.effectivePath)
+    let reviewed = try #require(try store.request(submitted.id)?.request)
+    let result = try #require(try await broker.grantAndExecute(reviewed))
+    #expect(try execution(from: result).termination == .notStarted(message: "The temporary grant expired before launch."))
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
 
 private struct ReadOnlyFixtureCredential: CredentialStorage {

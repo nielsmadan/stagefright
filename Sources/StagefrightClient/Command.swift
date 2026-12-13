@@ -38,10 +38,10 @@ public enum StagefrightCommand {
                 try writeLine(help, to: output)
             case .receipt:
                 try writeLine(RequestReceipt.generate(), to: output)
-            case .submit(let binding, let command, let arguments, let directory, let reason, let receipt):
+            case .submit(let binding, let command, let arguments, let directory, let reason, let receipt, let mode, let handle, let key):
                 return try write(client.submit(
                     binding: binding, command: command, arguments: arguments, directory: directory, reason: reason,
-                    receipt: receipt
+                    receipt: receipt, grantMode: mode, grantHandle: handle, grantKey: key
                 ), to: output)
             case .result(let receipt):
                 return try write(client.result(receipt: receipt), to: output)
@@ -62,13 +62,16 @@ public enum StagefrightCommand {
 
         Usage:
           stagefright submit (--binding ID | --command NAME|PATH | both) --reason TEXT
-                             [--directory PATH] [--receipt TOKEN] -- [ARG ...]
+                             [--directory PATH] [--receipt TOKEN] [--request-grant MODE [--grant-key KEY] | --grant-handle HANDLE] -- [ARG ...]
           stagefright result TOKEN
           stagefright receipt
           stagefright mcp [--session-key-file PATH]
           stagefright --help
 
         Submit returns JSON with a receipt and the current state without waiting for review.
+        Request until-success or a duration such as 5m or 6h. Reuse the returned grantHandle
+        with a fresh receipt for each new attempt after approval. To replay a grant request,
+        use its original receipt and pass its original handle as --grant-key.
         Everything after -- is an argument passed unchanged. Arguments must be valid UTF-8.
         --binding alone runs the binding’s own executable. --command alone picks the binding that
         covers that command. Both run the command with that binding’s credential; a command the
@@ -87,7 +90,7 @@ public enum StagefrightCommand {
 enum Command: Equatable {
     case help
     case receipt
-    case submit(binding: String?, command: String?, arguments: [String], directory: String, reason: String, receipt: String?)
+    case submit(binding: String?, command: String?, arguments: [String], directory: String, reason: String, receipt: String?, grantMode: GrantMode? = nil, grantHandle: String? = nil, grantKey: String? = nil)
     case result(String)
     case mcp(keyFile: String?)
 
@@ -107,7 +110,7 @@ enum Command: Equatable {
             var remaining = options
             var values: [String: String] = [:]
             while let flag = remaining.popFirst(), flag != "--" {
-                guard ["--binding", "--command", "--reason", "--directory", "--receipt"].contains(flag) else {
+                guard ["--binding", "--command", "--reason", "--directory", "--receipt", "--request-grant", "--grant-handle", "--grant-key"].contains(flag) else {
                     throw Usage("Use -- before command arguments.")
                 }
                 guard values[flag] == nil, let value = remaining.popFirst() else {
@@ -120,7 +123,7 @@ enum Command: Equatable {
             }
             self = .submit(
                 binding: values["--binding"], command: values["--command"], arguments: Array(remaining), directory: values["--directory"] ?? workingDirectory,
-                reason: reason, receipt: values["--receipt"]
+                reason: reason, receipt: values["--receipt"], grantMode: try values["--request-grant"].map(GrantMode.init), grantHandle: values["--grant-handle"], grantKey: values["--grant-key"]
             )
         case "receipt" where options.isEmpty:
             self = .receipt

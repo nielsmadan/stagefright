@@ -13,7 +13,7 @@ func submitSeparatesClientOptionsFromExactArguments() throws {
         arguments: ["submit", "--binding", "echo", "--reason", "Inspect", "--"] + arguments,
         workingDirectory: "/project with spaces"
     )
-    guard case .submit(let binding, let named, let forwarded, let directory, let reason, let receipt) = command else {
+    guard case .submit(let binding, let named, let forwarded, let directory, let reason, let receipt, _, _, _) = command else {
         Issue.record("Expected a submission")
         return
     }
@@ -239,4 +239,51 @@ private func structured(_ response: [String: Any]) throws -> [String: Any] {
             == "Supply a binding, a command or both, plus arguments, directory and reason, with an optional receipt.")
     }
     #expect(sent.withLock { $0.count } == 2)
+}
+
+@Test func grantRepliesKeepTheHandleStableAcrossSubmissionRecovery() throws {
+    let store = Mutex<[SubmitRequest]>([])
+    let id = UUID()
+    let client = Client(send: { request in
+        guard case .submit(let submission) = request else { throw RequestStoreError.corruptStorage }
+        store.withLock { $0.append(submission) }
+        let json = #"{"id":"\#(id.uuidString)","state":"pending"}"#
+        return .success(try JSONDecoder().decode(RequestResult.self, from: Data(json.utf8)))
+    })
+    let token = try RequestReceipt.generate()
+    let parameters: [String: Any] = ["binding": "work", "arguments": [], "reason": "Monitor", "directory": "/work",
+                                     "receipt": token, "requestGrant": "6h"]
+    var server = MCPServer(client: client, environment: [:])
+    _ = try response(&server, "initialize", params: initialization("monitor"))
+    func submit(_ args: [String: Any]) throws -> [String: Any] {
+        try structured(response(&server, "tools/call", params: ["name": "submit", "arguments": args]))
+    }
+    let handle = try #require(try submit(parameters)["grantHandle"] as? String)
+    #expect(RequestReceipt.isValid(handle))
+    #expect(handle != token)
+    #expect(try submit(parameters.merging(["grantKey": handle]) { _, new in new })["grantHandle"] as? String == handle)
+    #expect(store.withLock { $0.first?.grantMode } == .duration(seconds: 21600))
+    var retry = parameters
+    retry.removeValue(forKey: "requestGrant")
+    retry.removeValue(forKey: "receipt")
+    retry["grantHandle"] = handle
+    _ = try submit(retry)
+    let forwarded = try #require(store.withLock { $0.last })
+    #expect(forwarded.grantHandle == handle)
+    #expect(forwarded.receipt != token)
+}
+
+@Test func transportFailureReturnsAnIndependentGrantHandleForReplay() throws {
+    let receipt = try RequestReceipt.generate()
+    let client = Client(send: { _ in throw SocketTransportError.timedOut })
+    func attempt() -> ClientReply {
+        client.submit(binding: "work", arguments: [], directory: "/work", reason: "Monitor", receipt: receipt, grantMode: .untilSuccess)
+    }
+    let first = attempt()
+    #expect(first.receipt == receipt)
+    #expect(first.error?.code == "unavailable")
+    let handle = try #require(first.grantHandle)
+    #expect(RequestReceipt.isValid(handle))
+    #expect(handle != receipt)
+    #expect(try #require(attempt().grantHandle) != handle)
 }

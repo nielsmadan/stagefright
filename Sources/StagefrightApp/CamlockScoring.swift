@@ -100,6 +100,7 @@ struct CamlockScoring: Sendable {
 }
 
 struct ScoringInput: Encodable {
+    let requestedGrant: GrantMode?
     let binding: String
     let bindingRevision: Int
     let executable: String
@@ -113,6 +114,7 @@ struct ScoringInput: Encodable {
     init(_ request: RequestSnapshot) {
         binding = request.binding.id
         bindingRevision = request.binding.revision
+        requestedGrant = request.grantMode
         executable = request.executable.path
         executableChosenByAgent = request.origin.isAgentChosen
         startedAs = request.startedAs

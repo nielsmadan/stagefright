@@ -14,9 +14,10 @@ func packedHelperAndRealCodexUseTheSameIsolatedIdleThreads() async throws {
     let fixture = try RuntimeFixture()
     defer { fixture.remove() }
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let helper = root.appendingPathComponent("build/Stagefright.app/Contents/Helpers/stagefright")
-    let script = root.appendingPathComponent("scripts/codex-fixture.mjs")
     let machine = ProcessInfo.processInfo.environment
+    let helper = machine["STAGEFRIGHT_FIXTURE_HELPER"].map { URL(fileURLWithPath: $0) }
+        ?? root.appendingPathComponent("build/Stagefright.app/Contents/Helpers/stagefright")
+    let script = root.appendingPathComponent("scripts/codex-fixture.mjs")
     let accountHome = FileManager.default.homeDirectoryForCurrentUser
     let codex = machine["STAGEFRIGHT_FIXTURE_CODEX"] ?? accountHome.appendingPathComponent(".local/bin/codex").path
     let node = machine["STAGEFRIGHT_FIXTURE_NODE"] ?? "/opt/homebrew/bin/node"

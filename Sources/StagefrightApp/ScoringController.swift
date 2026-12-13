@@ -214,7 +214,7 @@ final class ScoringController {
                 running[kind]?.removeValue(forKey: id)?.task.cancel()
                 pump(kind)
             }
-        case .recoveredExecutions, .scoresChanged, .bindingsChanged:
+        case .recoveredExecutions, .scoresChanged, .bindingsChanged, .rulesChanged:
             break
         }
     }

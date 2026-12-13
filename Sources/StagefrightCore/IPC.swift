@@ -13,7 +13,7 @@ public enum IPCRequest: Codable, Equatable, Sendable {
         switch try fields.decode(String.self, forKey: "method") {
         case "submit":
             try checkFields(fields, allowed: ["version", "method", "binding", "command", "arguments", "directory",
-                                              "reason", "receipt", "codexThreadId", "codexEnvironment", "sessionKey"])
+                                              "reason", "receipt", "codexThreadId", "codexEnvironment", "sessionKey", "grantMode", "grantHandle"])
             if fields.contains("codexEnvironment"), try !fields.decodeNil(forKey: "codexEnvironment") {
                 let context = try fields.nestedContainer(keyedBy: IPCKey.self, forKey: "codexEnvironment")
                 try checkFields(context, allowed: ["home", "codexHome"])
@@ -43,6 +43,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             try fields.encode(request.reason, forKey: "reason")
             try fields.encode(request.receipt, forKey: "receipt")
             try fields.encodeIfPresent(request.codexThreadID, forKey: "codexThreadId")
+            try fields.encodeIfPresent(request.grantMode, forKey: "grantMode")
+            try fields.encodeIfPresent(request.grantHandle, forKey: "grantHandle")
             try fields.encodeIfPresent(request.sessionKey, forKey: "sessionKey")
             try fields.encodeIfPresent(request.codexEnvironment, forKey: "codexEnvironment")
         case .listBindings(let cursor):

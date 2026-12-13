@@ -27,7 +27,7 @@ struct CodexNoticeDeliveryWorker: Sendable {
     static func shouldWake(on change: RequestStoreChange) -> Bool {
         switch change {
         case .stateChanged, .recoveredExecutions: true
-        case .submitted, .scoresChanged, .bindingsChanged: false
+        case .submitted, .scoresChanged, .bindingsChanged, .rulesChanged: false
         }
     }
 }

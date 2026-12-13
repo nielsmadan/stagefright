@@ -5,6 +5,7 @@ public enum RequestStoreChange: Equatable, Sendable {
     case submitted(UUID)
     case stateChanged(UUID)
     case recoveredExecutions
+    case rulesChanged
     case scoresChanged
     case bindingsChanged
 }
@@ -12,6 +13,9 @@ public enum RequestStoreChange: Equatable, Sendable {
 public final class RequestStore: Sendable {
     private let database: Mutex<SQLiteDatabase>
     private let authority: Mutex<(any ApprovalRuleAuthority)?>
+    // A retry can re-arm a consumed Keychain grant only in the process that claimed it.
+    private let reservedGrants = Mutex<[UUID: ApprovalRule]>([:])
+    private let approvedSeeds = Mutex<[UUID: ApprovalRule]>([:])
     private let acceptingRules = Atomic(true)
     private let ruleAssessmentModel = Mutex<String?>(nil)
     private let clock: @Sendable () -> Date
@@ -155,6 +159,25 @@ public final class RequestStore: Sendable {
         try database.withLock { try $0.read("SELECT definition FROM approval_rules ORDER BY rowid", [], Self.decodeRule) }
     }
 
+    public func pruneGrants() throws {
+        let changed = try database.withLock { database in
+            let grants = try database.read("SELECT definition FROM approval_rules WHERE grant_digest IS NOT NULL", [], Self.decodeRule)
+            let now = clock()
+            var removed = false
+            for rule in grants {
+                let active = try Self.activeBinding(rule.bindingID, in: database)
+                guard active != rule.binding || rule.temporary?.isValid(at: now) == false else { continue }
+                guard let authority = authority.withLock({ $0 }) else { continue }
+                do { try authority.revoke(rule) }
+                catch { continue }
+                try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(rule.id.uuidString)])
+                removed = true
+            }
+            return removed
+        }
+        if changed { onChange(.rulesChanged) }
+    }
+
     private static func decodeRule(_ row: SQLiteRow) throws -> ApprovalRule {
         guard let data = row.blob(0) else { throw RequestStoreError.corruptStorage }
         return try JSONDecoder().decode(ApprovalRule.self, from: data)
@@ -192,6 +215,8 @@ public final class RequestStore: Sendable {
                     throw RequestStoreError.invalidRequest("Rule authorization storage is unavailable.")
                 }
                 try authority.revoke(rule)
+                reservedGrants.withLock { $0 = $0.filter { $0.value.id != rule.id } }
+                approvedSeeds.withLock { $0 = $0.filter { $0.value.id != rule.id } }
                 try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(id.uuidString)])
                 return try database.read("""
                     UPDATE requests SET state = 'pending', approval_rule = NULL
@@ -199,6 +224,7 @@ public final class RequestStore: Sendable {
                     """, [.text(id.uuidString)], Self.decodeID)
             }
         }
+        onChange(.rulesChanged)
         for requestID in returned { onChange(.submitted(requestID)) }
         if !returned.isEmpty { onChange(.recoveredExecutions) }
     }
@@ -231,6 +257,10 @@ public final class RequestStore: Sendable {
                 let (executable, origin) = try Self.resolveCommand(
                     request.command, binding: binding.definition, inspected: inspectedCommand?.executable
                 )
+                let seedDigest = request.grantMode.flatMap { _ in request.grantHandle.map(RequestReceipt.digest) }
+                if let seedDigest, try !database.read("SELECT 1 FROM requests WHERE grant_seed_digest = ?", [.blob(seedDigest)], { $0.integer(0) }).isEmpty {
+                    throw RequestStoreError.invalidRequest("That grant key already belongs to another request.")
+                }
                 let id = UUID()
                 let submission = try JSONEncoder().encode(StoredSubmission(
                     request, identity: workingDirectoryIdentity, effectiveDirectory: effectiveDirectory,
@@ -238,25 +268,26 @@ public final class RequestStore: Sendable {
                 ))
                 try database.write(
                     """
-                    INSERT INTO requests (id, receipt_digest, binding, binding_revision, submission, submitted_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO requests (id, receipt_digest, binding, binding_revision, submission, submitted_at, grant_seed_digest)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     [.text(id.uuidString), .blob(digest), .text(binding.id), .integer(Int64(binding.revision)),
-                     .blob(submission), .real(submittedAt.timeIntervalSince1970)]
+                     .blob(submission), .real(submittedAt.timeIntervalSince1970), seedDigest.map(SQLiteValue.blob) ?? .null]
                 )
                 if request.codexEnvironment != nil {
                     try database.write("INSERT INTO codex_notices (request_id) VALUES (?)", [.text(id.uuidString)])
                 }
-                if onAutoApproval != nil, acceptingRules.load(ordering: .relaxed), let authority = authority.withLock({ $0 }) {
+                if request.grantMode == nil, onAutoApproval != nil, acceptingRules.load(ordering: .relaxed), let authority = authority.withLock({ $0 }) {
                     let snapshot = RequestSnapshot(
                         id: id, binding: binding, executable: executable, origin: origin,
                         startedAs: executable.startName(for: request.command), arguments: request.arguments,
                         directory: request.directory, effectiveDirectory: effectiveDirectory, reason: request.reason,
                         codexThreadID: request.codexThreadID, workingDirectoryIdentity: workingDirectoryIdentity,
                         submittedAt: Date(timeIntervalSince1970: submittedAt.timeIntervalSince1970),
+                        grantHandleDigest: request.grantHandle.map(RequestReceipt.digest),
                         approvalSession: ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
                     )
-                    if let matched = try Self.matchRule(snapshot, authority: authority, database: database) {
+                    if let matched = try Self.matchRule(snapshot, at: clock(), authority: authority, database: database) {
                         let model = ruleAssessmentModel.withLock { $0 }
                         try database.write("""
                             UPDATE requests SET state = 'approved', approval_rule = ?,
@@ -265,6 +296,9 @@ public final class RequestStore: Sendable {
                                   .integer(model == nil ? 0 : 1), .text(id.uuidString)])
                         return (RequestResult(id: id, state: .approved, completion: nil), true, (snapshot, matched))
                     }
+                }
+                if request.grantMode == nil, request.grantHandle != nil {
+                    throw RequestStoreError.invalidRequest("No active grant covers this attempt. Submit without the handle for fresh review.")
                 }
                 return (RequestResult(id: id, state: .pending, completion: nil), true, nil)
             }
@@ -276,18 +310,36 @@ public final class RequestStore: Sendable {
         return result
     }
 
-    private static let rulesForBinding = "SELECT definition FROM approval_rules WHERE binding = ? AND revision = ? ORDER BY rowid"
+    private static let rulesForBinding = "SELECT definition FROM approval_rules WHERE binding = ? AND revision = ? AND grant_digest IS NULL ORDER BY rowid"
 
-    private static func matchRule(_ snapshot: RequestSnapshot, authority: any ApprovalRuleAuthority,
+    private static func matchRule(_ snapshot: RequestSnapshot, at now: Date, authority: any ApprovalRuleAuthority,
                                   database: SQLiteDatabase) throws -> ApprovalRule? {
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(100))
         var encodedCommand: String?
-        return try database.firstMatch(rulesForBinding, [.text(snapshot.binding.id), .integer(Int64(snapshot.binding.revision))],
+        let query: String
+        let parameters: [SQLiteValue]
+        if let digest = snapshot.grantHandleDigest {
+            query = "SELECT definition FROM approval_rules WHERE grant_digest = ?"
+            parameters = [.blob(digest)]
+        } else {
+            query = rulesForBinding
+            parameters = [.text(snapshot.binding.id), .integer(Int64(snapshot.binding.revision))]
+        }
+        return try database.firstMatch(query, parameters,
                                        while: { ContinuousClock.now < deadline }) { row in
             let rule = try decodeRule(row)
+            guard rule.temporary?.handleDigest == snapshot.grantHandleDigest,
+                  rule.temporary?.isValid(at: now) != false else { return nil }
             if case .regex = rule.match, encodedCommand == nil { encodedCommand = ApprovalRule.command(snapshot) }
-            guard rule.matches(snapshot, command: encodedCommand ?? ""), (try? authority.permits(rule)) == true else { return nil }
-            return rule
+            guard rule.matches(snapshot, command: encodedCommand ?? "") else { return nil }
+            if rule.temporary != nil {
+                let busy = try database.read("SELECT 1 FROM requests WHERE approval_rule = ? AND state IN ('approved','running') LIMIT 1",
+                                             [.text(rule.id.uuidString)]) { $0.integer(0) }
+                guard busy.isEmpty else { throw RequestStoreError.invalidRequest("An attempt is already in progress for this grant.") }
+                do { return try authority.permits(rule) ? rule : nil }
+                catch { throw RequestStoreError.invalidRequest("Stagefright could not access the grant in Keychain. Retry when Keychain is available.") }
+            }
+            return (try? authority.permits(rule)) == true ? rule : nil
         }
     }
 
@@ -295,13 +347,10 @@ public final class RequestStore: Sendable {
         guard RequestReceipt.isValid(receipt) else { throw RequestStoreError.requestNotFound }
         let digest = RequestReceipt.digest(receipt)
         return try database.withLock { database in
-            guard let result = try database.read(
-                "SELECT id, state, completion FROM requests WHERE receipt_digest = ?",
-                [.blob(digest)],
-                Self.decodeResult
-            ).first else {
-                throw RequestStoreError.requestNotFound
-            }
+            let results = try database.read(
+                "SELECT id, state, completion, \(Self.grantDecisionSQL) FROM requests WHERE receipt_digest = ?", [.blob(digest)]
+            ) { try Self.decodeResult($0, decisionColumn: 3) }
+            guard let result = results.first else { throw RequestStoreError.requestNotFound }
             return result
         }
     }
@@ -325,6 +374,40 @@ public final class RequestStore: Sendable {
 
     public func requests() throws -> [RequestRecord] {
         try database.withLock { try $0.read(Self.recordSQL + " ORDER BY position", [], Self.decodeRecord) }
+    }
+
+    public func grantAndApprove(_ reviewed: RequestSnapshot) throws -> ApprovalRule {
+        let rule = try database.withLock { database in
+            let rule = try database.transaction {
+                guard let current = try Self.request(reviewed.id, in: database), current.state == .pending,
+                      current.request == reviewed else { throw RequestStoreError.reviewChanged }
+                guard try Self.activeBinding(reviewed.binding.id, in: database) == reviewed.binding else {
+                    throw RequestStoreError.bindingChanged
+                }
+                guard authority.withLock({ $0 != nil }) else {
+                    throw RequestStoreError.invalidRequest("Grant authorization storage is unavailable.")
+                }
+                let rule = try ApprovalRule(granting: reviewed, at: clock())
+                guard let grant = rule.temporary else { throw RequestStoreError.corruptStorage }
+                try database.write("INSERT INTO approval_rules(id, binding, revision, definition, grant_digest) VALUES (?, ?, ?, ?, ?)",
+                                   [.text(rule.id.uuidString), .text(rule.bindingID), .integer(Int64(rule.revision)),
+                                    .blob(try JSONEncoder().encode(rule)), .blob(grant.handleDigest)])
+                try database.write("UPDATE requests SET state = 'approved', approval_rule = ? WHERE id = ?",
+                                   [.text(rule.id.uuidString), .text(reviewed.id.uuidString)])
+                return rule
+            }
+            approvedSeeds.withLock { $0[reviewed.id] = rule }
+            return rule
+        }
+        onChange(.rulesChanged)
+        onChange(.stateChanged(reviewed.id))
+        return rule
+    }
+
+    package func checkGrantExpiry(_ rule: ApprovalRule) throws {
+        if rule.temporary?.isValid(at: clock()) == false {
+            throw RequestStoreError.invalidRequest("The temporary grant expired before launch.")
+        }
     }
 
     @discardableResult
@@ -367,28 +450,73 @@ public final class RequestStore: Sendable {
     }
 
     public func claim(_ reviewed: RequestSnapshot, ruleID: UUID? = nil) throws -> ExecutionClaim? {
-        let (claim, changed): (ExecutionClaim?, Bool) = try database.withLock { database in
+        let (claim, failure): (ExecutionClaim?, RequestStoreError?) = try database.withLock { database in
             try database.transaction {
                 let id = SQLiteValue.text(reviewed.id.uuidString)
                 guard let current = try Self.request(reviewed.id, in: database), current.state == .approved,
                       current.approvalRuleID == ruleID else {
-                    return (nil, false)
+                    return (nil, nil)
                 }
                 guard current.request == reviewed else {
+                    if let seed = approvedSeeds.withLock({ $0.removeValue(forKey: reviewed.id) }) {
+                        try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(seed.id.uuidString)])
+                    }
                     try database.write("UPDATE requests SET state = 'pending', approval_rule = NULL WHERE id = ?", [id])
-                    return (nil, true)
+                    return (nil, .reviewChanged)
                 }
                 let claimID = UUID()
+                if let ruleID {
+                    let stored = try database.read("SELECT definition FROM approval_rules WHERE id = ?", [.text(ruleID.uuidString)], Self.decodeRule).first
+                    let seed = approvedSeeds.withLock { $0.removeValue(forKey: reviewed.id) }
+                    do {
+                        guard let rule = stored, rule.id == ruleID else { throw RequestStoreError.reviewChanged }
+                        guard rule.temporary?.isValid(at: clock()) != false else { throw RequestStoreError.reviewChanged }
+                        if let grant = rule.temporary {
+                            guard let authority = authority.withLock({ $0 }) else { throw RequestStoreError.reviewChanged }
+                            if reviewed.grantMode != nil {
+                                guard let seed, try seed.fingerprint() == rule.fingerprint() else { throw RequestStoreError.reviewChanged }
+                                if grant.expiresAt != nil { try authority.grant(seed) }
+                            } else if grant.expiresAt == nil {
+                                guard try authority.permits(rule) else { throw RequestStoreError.reviewChanged }
+                                try authority.revoke(rule)
+                            }
+                            if grant.expiresAt == nil { reservedGrants.withLock { $0[claimID] = rule } }
+                        }
+                    } catch {
+                        if reviewed.grantMode != nil || stored?.temporary?.isValid(at: clock()) == false {
+                            try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(ruleID.uuidString)])
+                            if let stored, stored.temporary?.expiresAt != nil { try? authority.withLock { try $0?.revoke(stored) } }
+                        }
+                        try database.write("UPDATE requests SET state = 'pending', approval_rule = NULL WHERE id = ?", [id])
+                        let failure: RequestStoreError = (error as? RequestStoreError) == .reviewChanged ? .reviewChanged :
+                            .invalidRequest("Stagefright could not authorize this grant in Keychain. The request is back in review.")
+                        return (nil, failure)
+                    }
+                }
                 try database.write(
                     "UPDATE requests SET state = 'running', claim_id = ? WHERE id = ?",
                     [.text(claimID.uuidString), id]
                 )
-                return (ExecutionClaim(request: reviewed, claimID: claimID), false)
+                return (ExecutionClaim(request: reviewed, claimID: claimID), nil)
             }
         }
-        if claim != nil || changed { onChange(.stateChanged(reviewed.id)) }
-        if changed { throw RequestStoreError.reviewChanged }
+        if claim != nil || failure != nil { onChange(.stateChanged(reviewed.id)) }
+        if let failure {
+            onChange(.rulesChanged)
+            throw failure
+        }
         return claim
+    }
+
+    package func permitsLaunch(_ rule: ApprovalRule, claim: ExecutionClaim) throws -> Bool {
+        try database.withLock { _ in
+            try checkGrantExpiry(rule)
+            if let grant = rule.temporary, grant.expiresAt == nil {
+                guard let reserved = reservedGrants.withLock({ $0[claim.claimID] }) else { return false }
+                return try reserved.fingerprint() == rule.fingerprint()
+            }
+            return try authority.withLock { try $0?.permits(rule) == true }
+        }
     }
 
     @discardableResult
@@ -404,16 +532,37 @@ public final class RequestStore: Sendable {
 
     private func finish(_ claim: ExecutionClaim, state: RequestState, with outcome: RequestCompletion) throws -> Bool {
         let completion = try JSONEncoder().encode(outcome)
-        let finished = try database.withLock {
-            try $0.write(
-                """
-                UPDATE requests SET state = ?, completion = ?, claim_id = NULL
-                WHERE id = ? AND state = 'running' AND claim_id = ?
-                """,
-                [.text(state.rawValue), .blob(completion), .text(claim.request.id.uuidString),
-                 .text(claim.claimID.uuidString)]
-            ) == 1
+        let (finished, closed) = try database.withLock { database in
+            let reserved = reservedGrants.withLock { $0[claim.claimID] }
+            let updated = try database.transaction {
+                let updated = try database.write("""
+                    UPDATE requests SET state = ?, completion = ?, claim_id = NULL
+                    WHERE id = ? AND state = 'running' AND claim_id = ?
+                    """, [.text(state.rawValue), .blob(completion), .text(claim.request.id.uuidString), .text(claim.claimID.uuidString)]) == 1
+                if updated, let reserved {
+                    try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(reserved.id.uuidString)])
+                }
+                return updated
+            }
+            guard updated, let reserved else { return (updated, false) }
+            _ = reservedGrants.withLock { $0.removeValue(forKey: claim.claimID) }
+            guard case .execution(let result) = outcome, case .exited(let status) = result.termination, status != 0,
+                  let authority = authority.withLock({ $0 }), let grant = reserved.temporary,
+                  (try? Self.activeBinding(reserved.bindingID, in: database)) == reserved.binding else { return (true, true) }
+            do {
+                try database.transaction {
+                    try database.write("INSERT INTO approval_rules(id, binding, revision, definition, grant_digest) VALUES (?, ?, ?, ?, ?)",
+                                       [.text(reserved.id.uuidString), .text(reserved.bindingID), .integer(Int64(reserved.revision)),
+                                        .blob(try JSONEncoder().encode(reserved)), .blob(grant.handleDigest)])
+                    try authority.grant(reserved)
+                }
+                return (true, false)
+            } catch {
+                try? authority.revoke(reserved)
+                return (true, true)
+            }
         }
+        if closed { onChange(.rulesChanged) }
         if finished { onChange(.stateChanged(claim.request.id)) }
         return finished
     }
@@ -423,6 +572,17 @@ public final class RequestStore: Sendable {
         let completion = try JSONEncoder().encode(RequestCompletion.outcomeUnknown)
         let recovered = try database.withLock { database in
             try database.transaction {
+                try database.write("""
+                    DELETE FROM approval_rules WHERE grant_digest IS NOT NULL AND id IN
+                    (SELECT approval_rule FROM requests WHERE state = 'approved' AND grant_seed_digest IS NOT NULL)
+                    """)
+                let interruptedRules = try database.read("""
+                    SELECT definition FROM approval_rules WHERE grant_digest IS NOT NULL AND id IN
+                    (SELECT approval_rule FROM requests WHERE state = 'running')
+                    """, [], Self.decodeRule)
+                for rule in interruptedRules where rule.temporary?.expiresAt == nil {
+                    try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(rule.id.uuidString)])
+                }
                 let unknown = try database.write(
                     """
                     UPDATE requests SET state = 'outcomeUnknown', completion = ?, claim_id = NULL
@@ -434,7 +594,10 @@ public final class RequestStore: Sendable {
                 return unknown + pending
             }
         }
-        if recovered > 0 { onChange(.recoveredExecutions) }
+        if recovered > 0 {
+            onChange(.rulesChanged)
+            onChange(.recoveredExecutions)
+        }
         return recovered
     }
 
@@ -626,6 +789,8 @@ public final class RequestStore: Sendable {
         return (inspected, .agentChosen)
     }
 
+    private static let grantDecisionSQL = "CASE WHEN grant_seed_digest IS NOT NULL AND state != 'pending' THEN approval_rule IS NOT NULL END"
+
     private static let recordSQL = """
         SELECT requests.id, state, completion, binding_revision, definition, submission,
                submitted_at, score_revision, score_completion, score_model, score_denial_suggestion,
@@ -644,7 +809,7 @@ public final class RequestStore: Sendable {
         in database: SQLiteDatabase
     ) throws -> RequestResult? {
         try database.read(
-            "SELECT id, state, completion, binding, submission FROM requests WHERE receipt_digest = ?",
+            "SELECT id, state, completion, binding, submission, \(grantDecisionSQL) FROM requests WHERE receipt_digest = ?",
             [.blob(digest)]
         ) { row in
             guard let binding = row.text(3), let stored = row.blob(4) else {
@@ -656,7 +821,7 @@ public final class RequestStore: Sendable {
             guard sameBinding, submission.matches(request) else {
                 throw RequestStoreError.receiptConflict
             }
-            return try decodeResult(row)
+            return try decodeResult(row, decisionColumn: 5)
         }.first
     }
 
@@ -667,12 +832,13 @@ public final class RequestStore: Sendable {
         return id
     }
 
-    private static func decodeResult(_ row: SQLiteRow) throws -> RequestResult {
+    private static func decodeResult(_ row: SQLiteRow, decisionColumn: Int32? = nil) throws -> RequestResult {
         guard let state = row.text(1).flatMap(RequestState.init(rawValue:)) else {
             throw RequestStoreError.corruptStorage
         }
         let completion = try row.blob(2).map { try JSONDecoder().decode(RequestCompletion.self, from: $0) }
-        return RequestResult(id: try decodeID(row), state: state, completion: completion)
+        let accepted = decisionColumn.flatMap { row.text($0) }.map { $0 == "1" }
+        return RequestResult(grantAccepted: accepted, id: try decodeID(row), state: state, completion: completion)
     }
 
     private static func decodeBinding(_ row: SQLiteRow) throws -> BindingVersion {
@@ -713,7 +879,8 @@ public final class RequestStore: Sendable {
             origin: origin, startedAs: startedAs, arguments: stored.arguments, directory: stored.directory,
             effectiveDirectory: stored.effectiveDirectory,
             reason: stored.reason, codexThreadID: stored.codexThreadID, workingDirectoryIdentity: stored.directoryIdentity,
-            submittedAt: Date(timeIntervalSince1970: row.real(6)), approvalSession: stored.approvalSession
+            submittedAt: Date(timeIntervalSince1970: row.real(6)), grantMode: stored.grantMode,
+            grantHandleDigest: stored.grantHandleDigest, approvalSession: stored.approvalSession
         )
         return RequestRecord(
             request: snapshot,
@@ -773,7 +940,7 @@ public final class RequestStore: Sendable {
                 try createCodexNotices(database)
             case 2:
                 try createCodexNotices(database)
-            case 3, 4, 5, 6:
+            case 3, 4, 5, 6, 7:
                 break
             case .some(let version):
                 throw RequestStoreError.unsupportedSchema(version)
@@ -793,6 +960,18 @@ public final class RequestStore: Sendable {
                     CREATE INDEX approval_rules_binding ON approval_rules(binding, revision);
                     ALTER TABLE requests ADD COLUMN approval_rule TEXT;
                     PRAGMA user_version=6;
+                    """)
+            }
+            if let version, version < 7 {
+                try database.execute("""
+                    ALTER TABLE approval_rules ADD COLUMN grant_digest BLOB;
+                    CREATE UNIQUE INDEX approval_rules_grant ON approval_rules(grant_digest) WHERE grant_digest IS NOT NULL;
+                    ALTER TABLE requests ADD COLUMN grant_seed_digest BLOB;
+                    CREATE UNIQUE INDEX requests_grant_seeds ON requests(grant_seed_digest) WHERE grant_seed_digest IS NOT NULL;
+                    CREATE INDEX requests_grant_attempts ON requests(approval_rule) WHERE state IN ('approved','running');
+                    DROP INDEX approval_rules_binding;
+                    CREATE INDEX approval_rules_binding ON approval_rules(binding, revision) WHERE grant_digest IS NULL;
+                    PRAGMA user_version=7;
                     """)
             }
         }
@@ -843,6 +1022,8 @@ private struct StoredSubmission: Codable {
     let directoryIdentity: WorkingDirectoryIdentity
     let approvalSession: ApprovalSession?
     let command: String?
+    let grantMode: GrantMode?
+    let grantHandleDigest: Data?
     let automaticMatch: Bool?
     let executable: PinnedExecutable?
     let origin: CommandOrigin?
@@ -853,6 +1034,8 @@ private struct StoredSubmission: Codable {
         _ request: SubmitRequest, identity: WorkingDirectoryIdentity, effectiveDirectory: String?,
         executable: PinnedExecutable, origin: CommandOrigin
     ) {
+        grantMode = request.grantMode
+        grantHandleDigest = request.grantHandle.map(RequestReceipt.digest)
         command = request.command
         automaticMatch = request.binding == nil
         self.executable = executable
@@ -868,7 +1051,8 @@ private struct StoredSubmission: Codable {
     }
 
     func matches(_ request: SubmitRequest) -> Bool {
-        command.map { Data($0.utf8) } == request.command.map { Data($0.utf8) }
+        grantMode == request.grantMode && grantHandleDigest == request.grantHandle.map(RequestReceipt.digest)
+            && command.map { Data($0.utf8) } == request.command.map { Data($0.utf8) }
             && directory.utf8.elementsEqual(request.directory.utf8)
             && reason.utf8.elementsEqual(request.reason.utf8)
             && approvalSession == ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
@@ -911,6 +1095,14 @@ private func validate(_ binding: BindingDefinition) throws {
 }
 
 private func validate(_ request: SubmitRequest) throws {
+    if let handle = request.grantHandle {
+        guard RequestReceipt.isValid(handle), handle != request.receipt else { throw RequestStoreError.invalidRequest("Invalid grant handle.") }
+    } else if request.grantMode != nil {
+        throw RequestStoreError.invalidRequest("A grant request requires a private handle.")
+    }
+    if case .duration(let seconds) = request.grantMode, !(1...Int(Int32.max)).contains(seconds) {
+        throw RequestStoreError.invalidRequest("Invalid grant duration.")
+    }
     guard RequestReceipt.isValid(request.receipt) else { throw RequestStoreError.invalidReceipt }
     guard request.binding != nil || request.command != nil else {
         throw RequestStoreError.invalidRequest("Name a binding, a command, or both.")

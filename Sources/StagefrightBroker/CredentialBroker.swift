@@ -206,6 +206,15 @@ public final class CredentialBroker: Sendable {
         return try await onExecutionQueue { [self] in try executeApproved(reviewed) }
     }
 
+    public func grantAndExecute(_ reviewed: RequestSnapshot) async throws -> RequestResult? {
+        let rule = try acceptingExecutions.withLock { accepting -> ApprovalRule? in
+            guard accepting else { return nil }
+            return try store.grantAndApprove(reviewed)
+        }
+        guard let rule else { return nil }
+        return try await onExecutionQueue { [self] in try executeApproved(reviewed, rule: rule) }
+    }
+
     public func scheduleApproved(_ reviewed: RequestSnapshot, rule: ApprovalRule) {
         executionQueue.async { [self] in
             do { _ = try executeApproved(reviewed, rule: rule) }
@@ -237,28 +246,29 @@ public final class CredentialBroker: Sendable {
     private func execute(_ claim: ExecutionClaim, rule: ApprovalRule?) throws -> RequestResult {
         let result: ExecutionResult?
         do {
-            result = try run(claim.request, rule: rule)
+            result = try run(claim, rule: rule)
         } catch {
             let message = (error as? CredentialBrokerError)?.localizedDescription
+                ?? (error as? RequestStoreError)?.errorDescription
                 ?? "Stagefright could not validate the approved command."
             result = ExecutionResult(termination: .notStarted(message: message))
         }
         return try finish(claim, with: result)
     }
 
-    private func run(_ request: RequestSnapshot, rule: ApprovalRule?) throws -> ExecutionResult? {
+    private func run(_ claim: ExecutionClaim, rule: ApprovalRule?) throws -> ExecutionResult? {
         let home = try PrivateCommandHome()
         defer { home.remove() }
         let (child, token) = try bindingsAndLaunch.withLock { _ in
-            if let rule, try (credentials as? any ApprovalRuleAuthority)?.permits(rule) != true {
+            if let rule, try !store.permitsLaunch(rule, claim: claim) {
                 throw CredentialBrokerError.ruleRevoked
             }
-            return try start(request, home: home.path)
+            return try start(claim.request, home: home.path, rule: rule)
         }
         return child.capture(token: token, timeout: runner.timeout)
     }
 
-    private func start(_ request: RequestSnapshot, home: String) throws -> (SpawnedCommand, String) {
+    private func start(_ request: RequestSnapshot, home: String, rule: ApprovalRule?) throws -> (SpawnedCommand, String) {
         try requireActive(request.binding)
         let definition = request.binding.definition
         let directory = try CheckedDirectory(request.directory)
@@ -286,7 +296,8 @@ public final class CredentialBroker: Sendable {
             directory: directory,
             environment: runner.environment(
                 variable: variable, token: token, home: home, bindingDirectory: definition.primaryExecutable.directory
-            )
+            ),
+            validateExpiry: { if let rule { try store.checkGrantExpiry(rule) } }
         ) {
             try requireActive(request.binding)
         }

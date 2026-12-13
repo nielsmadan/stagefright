@@ -53,6 +53,28 @@ Call the read-only `list_bindings` tool with `{}` to discover available credenti
 
 The `submit` tool takes a `binding`, a `command` or both, an array named `arguments`, an absolute `directory`, a `reason`, and an optional `receipt`. An app that predates commands reports `unsupportedFeature` for a submission with `command`. Save the receipt from its response. The `result` tool takes only that receipt. Callers on hosts other than Codex should look it up when they need the outcome. The helper uses newline-delimited UTF-8 JSON-RPC on stdio, advertises only tools, and does not require the MCP Tasks extension. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
+## Temporary grants
+
+Ask for a grant on the first submission. The CLI accepts `--request-grant until-success` or a positive whole duration such as `5m`, `1h`, or `6h`. MCP uses the optional `requestGrant` field on `submit`. Supported units are seconds (`s`), minutes (`m`), hours (`h`), and days (`d`), up to 2,147,483,647 seconds. The reviewer can grant the requested scope and run the command, approve one run, or deny it.
+
+```sh
+"$sf" submit --binding gh --command "$PWD/scripts/release.sh" --reason "Publish the release" --request-grant until-success -- v1.2.0
+```
+
+Keep the returned `grantHandle` and `receipt` private. The handle can authorize later runs only after the reviewer grants the scope. Look up the first result with its receipt. A decided grant request includes `grantAccepted`. If the release exits nonzero and the grant was accepted, submit the same command with the handle and a **fresh receipt** for the next execution.
+
+```sh
+"$sf" submit --binding gh --command "$PWD/scripts/release.sh" --reason "Retry after fixing the build" --grant-handle "$handle" -- v1.2.0
+```
+
+For MCP, replace `requestGrant` with `grantHandle` on each subsequent submission and omit `receipt` to generate a fresh one. Each execution keeps its own result and completion notice. Stagefright runs a command only when submitted.
+
+For recovery after a lost response, preallocate two independent secrets with separate calls to `stagefright receipt`. Supply one as `--receipt` and the other as `--grant-key` (MCP `grantKey`) when requesting the grant. Replay with both secrets and the original fields to recover the existing submission. If the helper reports a transport error, retain the receipt and grant handle in its reply for this purpose. Result lookup requires only the receipt.
+
+Both modes allow one approved or running attempt per grant. Wait for that attempt’s result before requesting the next. With until-success, exit zero closes the grant. A normal nonzero exit enables another attempt. A timeout, signal, failed launch, or unknown outcome closes the grant and requires a new review. A timed grant permits repeated executions until its deadline, measured from approval. It survives restarting Stagefright on the same boot. Restarting the Mac ends a timed grant. Expiry prevents new launches and lets an already-running command finish under its usual execution deadline.
+
+Each grant covers the approved binding revision, pinned executable, launch name, exact arguments and physical working directory. When the request used a paired session, subsequent attempts also require that session and its key. A changed script needs fresh review. For expired, revoked or mismatched grants, submit a fresh request without the handle. Active grants are available under **Settings → Rules**.
+
 ## Session-specific auto-approval
 
 A session grant uses both Codex’s thread UUID and a private key dedicated to that session. The usual Flyrail registration supports **Any session** rules. To enable **This session**, keep that registration and override the helper arguments for one Codex launch. Run the following in your own terminal. Replace the example directory with an existing directory on the MCP host that the agent’s shell and other agents cannot read. Keep key files outside repositories, shared MCP configurations, and agent-accessible state.
@@ -91,4 +113,4 @@ timeout 900 just build
 STAGEFRIGHT_RUN_CODEX_FIXTURE=1 timeout 900 swift test --filter packedHelperAndRealCodexUseTheSameIsolatedIdleThreads
 ```
 
-Set `STAGEFRIGHT_FIXTURE_CODEX` or `STAGEFRIGHT_FIXTURE_NODE` to an absolute executable path if the defaults (`~/.local/bin/codex` and `/opt/homebrew/bin/node`) don't match your machine. The fixture uses a temporary home, Codex profile, Keychain and Stagefright socket. It applies the real Flyrail registration there, then tests exact CLI argument passing and retries, an accepted and a denied submission through stdio MCP, and one result notice targeting each original thread. It finishes by reopening the broker and checking both receipts again.
+Set `STAGEFRIGHT_FIXTURE_HELPER` to test a separately packaged helper while the usual app bundle is in use. Set `STAGEFRIGHT_FIXTURE_CODEX` or `STAGEFRIGHT_FIXTURE_NODE` to an absolute executable path if the defaults (`~/.local/bin/codex` and `/opt/homebrew/bin/node`) don't match your machine. The fixture uses a temporary home, Codex profile, Keychain and Stagefright socket. It applies the real Flyrail registration there, then tests exact CLI argument passing and retries, an accepted and a denied submission through stdio MCP, and one result notice targeting each original thread. It finishes by reopening the broker and checking both receipts again.

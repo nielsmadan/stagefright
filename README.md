@@ -28,6 +28,8 @@ receipt=$("$sf" receipt)
 
 To allow repeated commands, choose **Auto-approve similar requests…** in the footer of a pending request. Match exact arguments or a full-command regular expression, across all callers or one paired Codex session. Manage the saved rules in **Settings → Rules**. [Auto-approval rules](docs/review.md#auto-approve-future-commands)
 
+Agents can also request **Until success** for a release retry or a timed grant such as **1h** for monitoring. Choose **Grant & Run** to allow repeat attempts of that exact command, or **Approve once** for a single execution. [CLI and MCP examples](docs/agents.md#temporary-grants)
+
 The counter shows the number of pending requests. Press **Control–Shift–Command–R** to open the review window. Use **Command–Up/Down** to select a request, **Command–Return** to approve, or **Command–D** to edit a denial. Retrieve the outcome with `"$sf" result "$receipt"`.
 
 For agent sessions, open **Settings → Agents** to preview and install the MCP registration using Flyrail. Codex CLI 0.174.0 can receive a completion notice in the originating thread. Other stdio hosts can use the receipt to retrieve the same result. [Agent setup and delivery](docs/agents.md)

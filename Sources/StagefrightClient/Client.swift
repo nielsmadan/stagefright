@@ -12,10 +12,13 @@ struct ClientReply: Encodable {
     let id: UUID?
     let state: RequestState?
     let completion: RequestCompletion?
+    private(set) var grantAccepted: Bool?
+    var grantHandle: String?
     let receipt: String?
     let error: ClientError?
 
     init(_ result: RequestResult, receipt: String?) {
+        grantAccepted = result.grantAccepted
         id = result.id
         state = result.state
         completion = receipt == nil ? result.completion : nil
@@ -58,7 +61,7 @@ struct Client {
 
     func submit(
         binding: String?, command: String? = nil, arguments: [String], directory: String, reason: String, receipt: String?,
-        threadID: UUID? = nil, sessionKey: String? = nil, codexEnvironment: CodexRoutingEnvironment? = nil
+        grantMode: GrantMode? = nil, grantHandle: String? = nil, grantKey: String? = nil, threadID: UUID? = nil, sessionKey: String? = nil, codexEnvironment: CodexRoutingEnvironment? = nil
     ) -> ClientReply {
         let token: String
         do {
@@ -71,10 +74,24 @@ struct Client {
                 code: "invalidRequest", message: "The receipt must be 64 lowercase hexadecimal characters."
             ))
         }
-        return reply(to: .submit(SubmitRequest(
+        guard grantMode == nil || grantHandle == nil else {
+            return ClientReply(error: ClientError(code: "invalidRequest", message: "Request a new grant or use an existing handle."))
+        }
+        guard grantKey == nil || grantMode != nil else {
+            return ClientReply(error: ClientError(code: "invalidRequest", message: "Use a grant key only when requesting a grant."))
+        }
+        let handle: String?
+        do {
+            handle = grantMode == nil ? grantHandle : try grantKey ?? RequestReceipt.generate()
+        } catch {
+            return ClientReply(error: ClientError(code: "receiptUnavailable", message: "Could not generate a secure grant handle."))
+        }
+        var response = reply(to: .submit(SubmitRequest(
             binding: binding, command: command, arguments: arguments, directory: directory, reason: reason, receipt: token,
-            codexThreadID: threadID, codexEnvironment: codexEnvironment, sessionKey: sessionKey
+            codexThreadID: threadID, codexEnvironment: codexEnvironment, sessionKey: sessionKey, grantMode: grantMode, grantHandle: handle
         )), receipt: token)
+        if grantMode != nil, response.error == nil || response.error?.code == "unavailable" { response.grantHandle = handle }
+        return response
     }
 
     func listBindings(after cursor: String?) -> ClientReply {
@@ -96,6 +113,10 @@ struct Client {
                     && failure.message == "Only submit and result are supported.":
                 return ClientReply(error: ClientError(code: "unsupportedMethod",
                                                       message: "Open the updated Stagefright app to discover bindings."))
+            case (.submit(let submission), .failure(let failure)) where submission.grantHandle != nil
+                    && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
+                return ClientReply(error: ClientError(code: "unsupportedFeature",
+                                                      message: "Open the updated Stagefright app to use temporary grants."), receipt: receipt)
             case (.submit(let submission), .failure(let failure)) where submission.sessionKey != nil
                     && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
                 return ClientReply(error: ClientError(code: "unsupportedFeature",

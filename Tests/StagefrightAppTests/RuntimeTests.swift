@@ -7,6 +7,47 @@ import Testing
 #if DEBUG
 @Test(.timeLimit(.minutes(1)))
 @MainActor
+func grantDecisionRunsOneReleaseAttemptAtATime() async throws {
+    let fixture = try RuntimeFixture()
+    defer { fixture.remove() }
+    let runtime = try fixture.start()
+    try fixture.bind(using: runtime, script: "#!/bin/sh\ntest -f ready\n")
+    let handle = try RequestReceipt.generate()
+    let receipt = try RequestReceipt.generate()
+    let request = SubmitRequest(binding: "fixture", arguments: [], directory: fixture.paths.directory.path,
+                                reason: "Release", receipt: receipt, grantMode: .untilSuccess, grantHandle: handle)
+    guard case .success(let pending) = try fixture.client.request(.submit(request)) else {
+        Issue.record("Expected a pending grant request")
+        return
+    }
+    let model = ReviewModel()
+    model.connect(runtime)
+    let presentation = try #require(model.selection.presentation)
+    model.setPresented(true, for: presentation)
+    model.setEndVisible(true, for: presentation)
+    let first = try #require(model.approve(presentation, grantRequestedScope: true))
+    await first.value
+    #expect(try fixture.result(receipt).state == .failed)
+    #expect(try fixture.result(receipt).grantAccepted == true)
+    #expect(try runtime.store.request(pending.id)?.request.grantMode == .untilSuccess)
+    await runtime.beginShutdown().value
+
+    let resumed = try fixture.start()
+    try Data().write(to: fixture.paths.directory.appendingPathComponent("ready"))
+    let retry = SubmitRequest(binding: "fixture", arguments: [], directory: fixture.paths.directory.path,
+                              reason: "Retry release", receipt: try RequestReceipt.generate(), grantHandle: handle)
+    guard case .success(let attempt) = try fixture.client.request(.submit(retry)) else {
+        Issue.record("Expected the grant to survive restart")
+        return
+    }
+    await resumed.broker.waitForActiveExecution()
+    #expect(try resumed.store.request(attempt.id)?.state == .succeeded)
+    #expect(try resumed.store.approvalRules().isEmpty)
+    await resumed.beginShutdown().value
+}
+
+@Test(.timeLimit(.minutes(1)))
+@MainActor
 func ruleEditorSavesFutureApprovalsAndRevocationSurvivesRestart() async throws {
     let fixture = try RuntimeFixture()
     defer { fixture.remove() }

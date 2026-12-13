@@ -149,10 +149,13 @@ struct MCPServer {
             }
             reply = client.listBindings(after: arguments["cursor"] as? String)
         case "submit":
-            guard only(supplied, keys: ["binding", "command", "arguments", "directory", "reason", "receipt"]),
+            guard only(supplied, keys: ["binding", "command", "arguments", "directory", "reason", "receipt", "requestGrant", "grantHandle", "grantKey"]),
                   arguments["binding"] == nil || arguments["binding"] is String,
                   arguments["command"] == nil || arguments["command"] is String,
                   arguments["binding"] != nil || arguments["command"] != nil,
+                  arguments["requestGrant"] == nil || arguments["requestGrant"] is String,
+                  arguments["grantKey"] == nil || arguments["grantKey"] is String,
+                  arguments["grantHandle"] == nil || arguments["grantHandle"] is String,
                   let argv = arguments["arguments"] as? [String],
                   let directory = arguments["directory"] as? String,
                   let reason = arguments["reason"] as? String,
@@ -162,6 +165,9 @@ struct MCPServer {
                     id: id
                 )
             }
+            let mode: GrantMode?
+            do { mode = try (arguments["requestGrant"] as? String).map(GrantMode.init) }
+            catch { return rpcError(-32602, error.localizedDescription, id: id) }
             let thread: UUID?
             do {
                 let metadata = params["_meta"] as? [String: Any] ?? [:]
@@ -172,7 +178,8 @@ struct MCPServer {
             reply = client.submit(
                 binding: arguments["binding"] as? String, command: arguments["command"] as? String,
                 arguments: argv, directory: directory, reason: reason,
-                receipt: arguments["receipt"] as? String, threadID: thread, sessionKey: thread == nil ? nil : sessionKey,
+                receipt: arguments["receipt"] as? String, grantMode: mode, grantHandle: arguments["grantHandle"] as? String,
+                grantKey: arguments["grantKey"] as? String, threadID: thread, sessionKey: thread == nil ? nil : sessionKey,
                 codexEnvironment: thread.flatMap { _ in
                     CodexRoutingEnvironment.configured(
                         environment: environment, accountHome: FileManager.default.homeDirectoryForCurrentUser.path
@@ -224,6 +231,9 @@ struct MCPServer {
                     ],
                     "directory": ["type": "string", "pattern": "^/", "description": "Absolute working directory."],
                     "reason": ["type": "string", "minLength": 1],
+                    "requestGrant": ["type": "string", "description": "Ask the reviewer to authorize this exact command until-success or for a duration such as 5m or 6h. Keep the returned grantHandle private."],
+                    "grantKey": ["type": "string", "description": "Optional independent preallocated secret for requestGrant. Supply the original secret and receipt to replay a grant request."],
+                    "grantHandle": ["type": "string", "description": "Reuse an approved temporary grant for a new attempt with a fresh receipt. Omit requestGrant."],
                     "receipt": receiptSchema,
                 ] as [String: Any],
             ] as [String: Any],

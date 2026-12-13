@@ -99,7 +99,7 @@ final class RequestNotifications {
             }
         case .stateChanged(let id):
             if !isPending() { withdraw(id) }
-        case .bindingsChanged, .recoveredExecutions, .scoresChanged:
+        case .bindingsChanged, .recoveredExecutions, .scoresChanged, .rulesChanged:
             break
         }
     }

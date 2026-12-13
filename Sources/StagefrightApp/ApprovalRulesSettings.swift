@@ -193,7 +193,16 @@ struct ApprovalRuleSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: rule.pattern).font(.body.monospaced().weight(.semibold)).lineLimit(compact ? 2 : nil)
-            Text(rule.session.map { "Session " + $0.threadID.uuidString } ?? "Any session")
+            if let grant = rule.temporary {
+                if let expiry = grant.expiresAt {
+                    Text((expiry <= Date() ? "Grant expired " : "Grant holder · expires ") + expiry.formatted(date: .abbreviated, time: .standard))
+                } else {
+                    Text("Grant holder · until success")
+                }
+                if let session = rule.session { Text("Session " + session.threadID.uuidString) }
+            } else {
+                Text(rule.session.map { "Session " + $0.threadID.uuidString } ?? "Any session")
+            }
             Text(rule.matchLabel + " · " + rule.bindingID + " · " + ReviewText.literal(rule.directory))
                 .font(.callout).foregroundStyle(.secondary)
         }.textSelection(.enabled)
@@ -250,5 +259,13 @@ struct ApprovalRulesSettings: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }.onAppear { model.refreshRules() }
+        .task(id: model.rules.compactMap { $0.temporary?.expiresAt }) {
+            let dates = model.rules.compactMap { $0.temporary?.expiresAt }.sorted()
+            for expiry in dates where expiry > Date() {
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                catch { return }
+                model.refreshRules()
+            }
+        }
     }
 }

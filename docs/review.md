@@ -16,6 +16,10 @@ The inbox footer tracks the latest activity during this app session. Once the re
 
 Quit stops new review decisions and waits for the current command to finish or reach its execution deadline. The local socket remains available during that wait. The next launch returns unclaimed approvals to the inbox for fresh review. Interrupted execution claims have an unknown outcome and are never replayed.
 
+## Review a temporary grant request
+
+The request footer shows the duration or **Until success**. **Grant & Run** authorizes the displayed scope and runs the first attempt. **Approve once** and its regular approval shortcut authorize only this execution. **Deny** applies to the whole request. Each later attempt requires the private handle and the same exact command, credential binding, and directory. Settings → Rules lists the grants and their expiry or success condition. Revoke a grant there to stop further attempts. [Temporary grants for agents](agents.md#temporary-grants)
+
 ## Auto-approve future commands
 
 Review the exact command, then choose **Auto-approve similar requests…** in the footer. The rule takes effect on the next matching submission. The confirmation identifies the scope and links to the saved rule. The request used to create it stays pending. **Any session** covers CLI and MCP callers. **This session** requires a Codex thread with a session key. For an unpaired request, choose **Set up this session…** for pairing instructions or explicitly select **Any session**. Check the thread UUID against the one you intend to authorize and use **Verify Session Key File** to select its operator-held file. [Codex session setup](agents.md#session-specific-auto-approval)

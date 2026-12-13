@@ -39,6 +39,7 @@ public struct ApprovalRule: Identifiable, Codable, Sendable {
     public let directory: String
     public let directoryIdentity: WorkingDirectoryIdentity
     public let session: ApprovalSession?
+    public private(set) var temporary: TemporaryGrant?
     public let match: ApprovalMatch
 
     public func fingerprint() throws -> Data {
@@ -72,6 +73,12 @@ public struct ApprovalRule: Identifiable, Codable, Sendable {
         } else {
             match = .exact(request.arguments)
         }
+    }
+
+    init(granting request: RequestSnapshot, at date: Date) throws {
+        guard let mode = request.grantMode, let digest = request.grantHandleDigest else { throw RequestStoreError.reviewChanged }
+        try self.init(request: request, regex: nil, thisSession: request.approvalSession != nil)
+        temporary = try TemporaryGrant(handleDigest: digest, mode: mode, at: date)
     }
 
     func matches(_ request: RequestSnapshot, command: String) -> Bool {

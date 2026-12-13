@@ -6,16 +6,21 @@ import Testing
 private final class FixtureRuleAuthority: ApprovalRuleAuthority {
     private let entries = Mutex<[UUID: Data]>([:])
 
+    let unavailable = Mutex(false)
+
     func grant(_ rule: ApprovalRule) throws {
+        if unavailable.withLock({ $0 }) { throw RequestStoreError.corruptStorage }
         let fingerprint = try rule.fingerprint()
         entries.withLock { $0[rule.id] = fingerprint }
     }
 
-    func revoke(_ rule: ApprovalRule) {
+    func revoke(_ rule: ApprovalRule) throws {
+        if unavailable.withLock({ $0 }) { throw RequestStoreError.corruptStorage }
         entries.withLock { $0[rule.id] = nil }
     }
 
     func permits(_ rule: ApprovalRule) throws -> Bool {
+        if unavailable.withLock({ $0 }) { throw RequestStoreError.corruptStorage }
         let fingerprint = try rule.fingerprint()
         return entries.withLock { $0[rule.id] == fingerprint }
     }
@@ -196,4 +201,170 @@ private extension RequestStore {
     #expect(try store.submit(sampleSubmission(), workingDirectoryIdentity: sampleDirectoryIdentity).state == .pending)
     store.stopAutoApprovals()
     #expect(try store.admit(sampleSubmission(), workingDirectoryIdentity: sampleDirectoryIdentity).state == .pending)
+}
+
+private func grantSubmission(_ mode: GrantMode?, handle: String, arguments: [String] = ["release"]) throws -> SubmitRequest {
+    SubmitRequest(binding: "demo", arguments: arguments, directory: "/tmp", reason: "Release fixture",
+                  receipt: try RequestReceipt.generate(), grantMode: mode, grantHandle: handle)
+}
+
+@Test func untilSuccessReservesOneAttemptAndClosesOnSuccess() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let authority = FixtureRuleAuthority()
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+    try store.saveBinding(sampleBinding())
+    let handle = try RequestReceipt.generate()
+    let source = try grantSubmission(.untilSuccess, handle: handle)
+    let seed = try store.admit(source, workingDirectoryIdentity: sampleDirectoryIdentity)
+    let rule = try store.grantAndApprove(store.reviewed(seed.id))
+    #expect(try store.result(receipt: source.receipt).grantAccepted == true)
+    let retry = try grantSubmission(nil, handle: handle)
+    #expect(throws: RequestStoreError.self) { try store.admit(retry, workingDirectoryIdentity: sampleDirectoryIdentity) }
+    let first = try #require(try store.claim(store.reviewed(seed.id), ruleID: rule.id))
+    #expect(try store.permitsLaunch(rule, claim: first))
+    #expect(try !authority.permits(rule))
+    #expect(try store.finish(first, with: .init(termination: .exited(status: 1))))
+    #expect(try authority.permits(rule))
+
+    let reopened = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+    #expect(throws: RequestStoreError.self) {
+        try reopened.admit(grantSubmission(nil, handle: handle, arguments: ["other"]), workingDirectoryIdentity: sampleDirectoryIdentity)
+    }
+    let next = try reopened.admit(retry, workingDirectoryIdentity: sampleDirectoryIdentity)
+    #expect(try reopened.admit(retry, workingDirectoryIdentity: sampleDirectoryIdentity).id == next.id)
+    let second = try #require(try reopened.claim(reopened.reviewed(next.id), ruleID: rule.id))
+    #expect(try reopened.finish(second, with: .init(termination: .exited(status: 0))))
+    #expect(try !authority.permits(rule))
+    #expect(throws: RequestStoreError.self) {
+        try reopened.admit(grantSubmission(nil, handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    }
+}
+
+@Test func timedGrantExpiresBeforeQueuedLaunchAndSurvivesEarlierSuccess() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let now = Mutex(Date(timeIntervalSince1970: 1_000))
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: FixtureRuleAuthority(), clock: { now.withLock { $0 } })
+    try store.saveBinding(sampleBinding())
+    let handle = try RequestReceipt.generate()
+    let seed = try store.admit(grantSubmission(.duration(seconds: 60), handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    let rule = try store.grantAndApprove(store.reviewed(seed.id))
+    let claim = try #require(try store.claim(store.reviewed(seed.id), ruleID: rule.id))
+    #expect(try store.finish(claim, with: .init(termination: .exited(status: 0))))
+    let next = try store.admit(grantSubmission(nil, handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    #expect(next.state == .approved)
+    now.withLock { $0 += 60 }
+    #expect(throws: RequestStoreError.self) { try store.checkGrantExpiry(rule) }
+    #expect(throws: RequestStoreError.reviewChanged) { try store.claim(store.reviewed(next.id), ruleID: rule.id) }
+    #expect(try store.queue().map(\.id) == [next.id])
+    #expect(throws: RequestStoreError.self) {
+        try store.admit(grantSubmission(nil, handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    }
+}
+
+@Test(arguments: [true, false]) func interruptedOrRevokedGrantCannotRearm(revoke: Bool) throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let authority = FixtureRuleAuthority()
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+    try store.saveBinding(sampleBinding())
+    let handle = try RequestReceipt.generate()
+    let seed = try store.admit(grantSubmission(.untilSuccess, handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    let rule = try store.grantAndApprove(store.reviewed(seed.id))
+    let claim = try #require(try store.claim(store.reviewed(seed.id), ruleID: rule.id))
+    if revoke {
+        try store.revokeRule(rule)
+        #expect(try store.finish(claim, with: .init(termination: .exited(status: 1))))
+    } else {
+        let restarted = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+        #expect(try restarted.recoverInterruptedExecutions() == 1)
+        #expect(try restarted.request(seed.id)?.state == .outcomeUnknown)
+    }
+    #expect(try !authority.permits(rule))
+    #expect(throws: RequestStoreError.self) {
+        try store.admit(grantSubmission(nil, handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    }
+}
+
+@Test func expiryAtThePreciseDeadlineAllowsReviewingTheSeedAgain() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let now = Mutex(Date(timeIntervalSinceReferenceDate: 819_000_000.000_000_1))
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: FixtureRuleAuthority(), clock: { now.withLock { $0 } })
+    try store.saveBinding(sampleBinding())
+    let handle = try RequestReceipt.generate()
+    let source = try grantSubmission(.duration(seconds: 60), handle: handle)
+    let seed = try store.admit(source, workingDirectoryIdentity: sampleDirectoryIdentity)
+    let reviewed = try store.reviewed(seed.id)
+    let original = try store.grantAndApprove(reviewed)
+    now.withLock { $0 += 60 }
+    #expect(throws: RequestStoreError.reviewChanged) { try store.claim(reviewed, ruleID: original.id) }
+    #expect(try store.result(receipt: source.receipt) == seed)
+    let replacement = try store.grantAndApprove(reviewed)
+    let claim = try #require(try store.claim(reviewed, ruleID: replacement.id))
+    #expect(try store.finish(claim, with: .init(termination: .exited(status: 0))))
+    let result = try store.result(receipt: source.receipt)
+    #expect(result.grantAccepted == true)
+    #expect(try store.existingSubmission(source) == result)
+    #expect(try store.request(seed.id)?.result == result)
+    now.withLock { $0 += 60 }
+    #expect(throws: RequestStoreError.invalidRequest("No active grant covers this attempt. Submit without the handle for fresh review.")) {
+        try store.admit(grantSubmission(nil, handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    }
+    #expect(try store.requests().map(\.id) == [seed.id])
+}
+
+@Test(arguments: [ExecutionTermination.timedOut, .signaled(signal: 9), .notStarted(message: "Pin changed")])
+func abnormalTerminationRetiresUntilSuccess(_ termination: ExecutionTermination) throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: FixtureRuleAuthority())
+    try store.saveBinding(sampleBinding())
+    let handle = try RequestReceipt.generate()
+    let seed = try store.admit(grantSubmission(.untilSuccess, handle: handle), workingDirectoryIdentity: sampleDirectoryIdentity)
+    let reviewed = try store.reviewed(seed.id)
+    let rule = try store.grantAndApprove(reviewed)
+    let claim = try #require(try store.claim(reviewed, ruleID: rule.id))
+    #expect(try store.finish(claim, with: .init(termination: termination)))
+    #expect(try store.request(seed.id)?.state == .failed)
+    #expect(try store.approvalRules().isEmpty)
+}
+
+@Test func authorityFailurePreservesTheResultAndCompletionEvent() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let authority = FixtureRuleAuthority()
+    let events = Mutex<[RequestStoreChange]>([])
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority, onChange: { change in
+        events.withLock { $0.append(change) }
+    })
+    try store.saveBinding(sampleBinding())
+    let handle = try RequestReceipt.generate()
+    let source = try grantSubmission(.untilSuccess, handle: handle)
+    let seed = try store.admit(source, workingDirectoryIdentity: sampleDirectoryIdentity)
+    let reviewed = try store.reviewed(seed.id)
+    let rule = try store.grantAndApprove(reviewed)
+    let claim = try #require(try store.claim(reviewed, ruleID: rule.id))
+    authority.unavailable.withLock { $0 = true }
+    #expect(try store.finish(claim, with: .init(termination: .exited(status: 7))))
+    #expect(events.withLock { $0.suffix(2) } == [.rulesChanged, .stateChanged(seed.id)])
+    #expect(try store.result(receipt: source.receipt).completion == .execution(.init(termination: .exited(status: 7))))
+    #expect(try store.approvalRules().isEmpty)
+}
+
+@Test func unstartedSeedReturnsToReviewWithUnavailableKeychain() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let authority = FixtureRuleAuthority()
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+    try store.saveBinding(sampleBinding())
+    let source = try grantSubmission(.duration(seconds: 600), handle: RequestReceipt.generate())
+    let seed = try store.admit(source, workingDirectoryIdentity: sampleDirectoryIdentity)
+    _ = try store.grantAndApprove(store.reviewed(seed.id))
+    authority.unavailable.withLock { $0 = true }
+    let restarted = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+    #expect(try restarted.recoverInterruptedExecutions() == 1)
+    #expect(try restarted.result(receipt: source.receipt) == seed)
+    #expect(try restarted.approvalRules().isEmpty)
 }

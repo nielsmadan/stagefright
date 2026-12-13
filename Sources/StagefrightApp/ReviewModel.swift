@@ -85,6 +85,9 @@ final class ReviewModel {
         switch change {
         case .bindingsChanged:
             refreshBindings()
+            refreshRules()
+        case .rulesChanged:
+            refreshRules()
         case .stateChanged, .recoveredExecutions:
             refreshActivity()
             refreshQueue()
@@ -162,7 +165,7 @@ final class ReviewModel {
     }
 
     @discardableResult
-    func approve(_ presentation: ReviewSelection.Presentation) -> Task<Void, Never>? {
+    func approve(_ presentation: ReviewSelection.Presentation, grantRequestedScope: Bool = false) -> Task<Void, Never>? {
         refreshBindings()
         guard let runtime, canApprove(presentation), let reviewed = selected?.request else { return nil }
         let id = presentation.requestID
@@ -170,7 +173,8 @@ final class ReviewModel {
         return Task { [weak self] in
             defer { self?.deciding.remove(id) }
             do {
-                _ = try await runtime.broker.approveAndExecute(reviewed)
+                if grantRequestedScope { _ = try await runtime.broker.grantAndExecute(reviewed) }
+                else { _ = try await runtime.broker.approveAndExecute(reviewed) }
                 self?.refreshQueue()
             } catch {
                 self?.refreshBindings()
@@ -212,6 +216,7 @@ final class ReviewModel {
     func refreshRules() {
         guard let runtime else { return }
         do {
+            try runtime.store.pruneGrants()
             rules = try runtime.store.approvalRules()
             rulesError = nil
         } catch { rulesError = error.localizedDescription }
