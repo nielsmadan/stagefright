@@ -1,0 +1,9 @@
+/.github/CODEOWNERS @nielsmadan
+/.github/workflows/ @nielsmadan
+/Justfile @nielsmadan
+/lefthook.yml @nielsmadan
+/scripts/ @nielsmadan
+/Packaging/ @nielsmadan
+/homebrew/ @nielsmadan
+/Package.swift @nielsmadan
+/Package.resolved @nielsmadan

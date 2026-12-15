@@ -390,7 +390,7 @@ public enum RequestCompletion: Codable, Equatable, Sendable {
 }
 
 public struct RequestResult: Codable, Equatable, Identifiable, Sendable {
-    public internal(set) var grantAccepted: Bool? = nil
+    public internal(set) var grantAccepted: Bool?
     public let id: UUID
     public let state: RequestState
     public let completion: RequestCompletion?

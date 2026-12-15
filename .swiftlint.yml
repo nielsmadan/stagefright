@@ -1,0 +1,50 @@
+disabled_rules:
+  - trailing_whitespace
+  - trailing_comma
+  - opening_brace
+  - line_length
+  - type_body_length
+  - file_length
+  - static_over_final_class
+  - statement_position
+  - multiple_closures_with_trailing_closure
+  - optional_data_string_conversion
+
+opt_in_rules:
+  - empty_count
+  - explicit_init
+  - first_where
+  - toggle_bool
+  - unavailable_function
+
+excluded:
+  - .build
+  - build
+  - Tests
+  - Sources/StagefrightCore/WorkbenchFixtures.swift
+
+identifier_name:
+  min_length: 1
+  max_length: 50
+
+type_name:
+  min_length: 2
+  max_length: 50
+
+cyclomatic_complexity:
+  warning: 20
+  error: 30
+
+function_body_length:
+  warning: 80
+  error: 150
+
+function_parameter_count:
+  warning: 8
+  error: 10
+
+nesting:
+  type_level: 2
+
+large_tuple:
+  warning: 3

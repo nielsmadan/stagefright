@@ -1,0 +1,278 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    outputs:
+      release-commit: ${{ steps.identity.outputs.release-commit }}
+      version: ${{ steps.config.outputs.version }}
+      build: ${{ steps.config.outputs.build }}
+      ed-signature: ${{ steps.sparkle.outputs.ed-signature }}
+      zip-length: ${{ steps.sparkle.outputs.zip-length }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: nielsmadan/curtaincall@v2.4.0
+      - uses: extractions/setup-just@v4.0.0
+        with:
+          just-version: "1.58.0"
+
+      - name: Validate annotated tag and ancestry
+        id: identity
+        if: github.event_name == 'push'
+        run: |
+          RELEASE_COMMIT=$(curtains ci validate-tag "$GITHUB_REF_NAME" "$GITHUB_SHA")
+          echo "release-commit=$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Check the release configuration and the app version
+        id: config
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            just check-release-config "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+          else
+            just check-release-config | tee -a "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test release tooling
+        run: python3 -B -m unittest discover -s scripts/tests
+
+      - name: Import Developer ID certificate
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          CERT_PATH="$RUNNER_TEMP/developer_id.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+
+          echo "$DEVELOPER_ID_CERT_BASE64" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERT_PATH" -P "$DEVELOPER_ID_CERT_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+          security set-key-partition-list -S apple-tool:,apple: \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+            | awk '/"Developer ID Application: / { print $2; exit }')
+          if [ -z "$IDENTITY" ]; then
+            echo "No Developer ID Application identity in the imported certificate" >&2
+            exit 1
+          fi
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "STAGEFRIGHT_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Build and sign the universal app
+        run: just build release
+
+      - name: Notarize and staple the app
+        env:
+          NOTARIZATION_APPLE_ID: ${{ secrets.NOTARIZATION_APPLE_ID }}
+          NOTARIZATION_PASSWORD: ${{ secrets.NOTARIZATION_PASSWORD }}
+          NOTARIZATION_TEAM_ID: ${{ secrets.NOTARIZATION_TEAM_ID }}
+        run: |
+          SUBMISSION="$RUNNER_TEMP/Stagefright-notarize.zip"
+          ditto -c -k --sequesterRsrc --keepParent build/Stagefright.app "$SUBMISSION"
+          xcrun notarytool submit "$SUBMISSION" \
+            --apple-id "$NOTARIZATION_APPLE_ID" \
+            --password "$NOTARIZATION_PASSWORD" \
+            --team-id "$NOTARIZATION_TEAM_ID" \
+            --wait
+          xcrun stapler staple build/Stagefright.app
+          spctl --assess --type execute --verbose=2 build/Stagefright.app
+
+      - name: Package the zip and DMG
+        run: just package-dist
+
+      - name: Sign, notarize and staple the DMG
+        env:
+          NOTARIZATION_APPLE_ID: ${{ secrets.NOTARIZATION_APPLE_ID }}
+          NOTARIZATION_PASSWORD: ${{ secrets.NOTARIZATION_PASSWORD }}
+          NOTARIZATION_TEAM_ID: ${{ secrets.NOTARIZATION_TEAM_ID }}
+        run: |
+          codesign --force --sign "$STAGEFRIGHT_SIGN_IDENTITY" --timestamp dist/Stagefright.dmg
+          xcrun notarytool submit dist/Stagefright.dmg \
+            --apple-id "$NOTARIZATION_APPLE_ID" \
+            --password "$NOTARIZATION_PASSWORD" \
+            --team-id "$NOTARIZATION_TEAM_ID" \
+            --wait
+          xcrun stapler staple dist/Stagefright.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=2 dist/Stagefright.dmg
+
+      - name: Verify the release bundle and render the Homebrew cask
+        run: just check-dist
+
+      - name: Download Sparkle tools
+        run: |
+          SPARKLE_VERSION="2.8.1"
+          SPARKLE_SHA256="5cddb7695674ef7704268f38eccaee80e3accbf19e61c1689efff5b6116d85be"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/Sparkle.tar.xz" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+          echo "$SPARKLE_SHA256  $RUNNER_TEMP/Sparkle.tar.xz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/sparkle"
+          tar -xf "$RUNNER_TEMP/Sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle"
+
+      - name: Sign the update with EdDSA
+        id: sparkle
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          ED_SIGNATURE=$(echo "$SPARKLE_PRIVATE_KEY" | "$RUNNER_TEMP/sparkle/bin/sign_update" --ed-key-file - -p dist/Stagefright.zip)
+          ZIP_LENGTH=$(stat -f%z dist/Stagefright.zip)
+          echo "ed-signature=$ED_SIGNATURE" >> "$GITHUB_OUTPUT"
+          echo "zip-length=$ZIP_LENGTH" >> "$GITHUB_OUTPUT"
+          echo "EdDSA signature: $ED_SIGNATURE"
+          echo "ZIP length: $ZIP_LENGTH"
+
+      - name: Write release notes
+        if: github.event_name == 'push'
+        run: |
+          curtains ci notes --directory "$GITHUB_WORKSPACE" "$GITHUB_REF_NAME" \
+            > dist/release-notes.md
+
+      - name: Save release bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: stagefright-release
+          path: |
+            dist/Stagefright.zip
+            dist/Stagefright.dmg
+            dist/stagefright.rb
+            dist/release-notes.md
+          if-no-files-found: error
+
+      - name: Cleanup keychain
+        if: always()
+        run: security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: nielsmadan/curtaincall@v2.4.0
+
+      - name: Revalidate release tag
+        env:
+          RELEASE_COMMIT: ${{ needs.build.outputs.release-commit }}
+        run: test "$(curtains ci validate-tag "$GITHUB_REF_NAME" "$RELEASE_COMMIT")" = "$RELEASE_COMMIT"
+
+      - name: Download release bundle
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: stagefright-release
+          path: release
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_COMMIT: ${{ needs.build.outputs.release-commit }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          curtains ci publish "$GITHUB_REF_NAME" "$RELEASE_COMMIT" \
+            --notes release/release-notes.md \
+            --title "Stagefright $VERSION" \
+            release/Stagefright.zip release/Stagefright.dmg
+
+  homebrew:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          path: release-tools
+
+      - name: Download release bundle
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: stagefright-release
+          path: release
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: nielsmadan/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update Homebrew tap
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          CASK_ACTION=$(python3 release-tools/scripts/render-homebrew-cask.py publish \
+            release/stagefright.rb homebrew-tap/Casks/stagefright.rb)
+          if [ "$CASK_ACTION" = "skipped-newer" ]; then
+            echo "A newer Homebrew cask is already published"
+            exit 0
+          fi
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/stagefright.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew cask is current"
+            exit 0
+          fi
+          git commit -m "Update Stagefright to $VERSION"
+          git push origin HEAD:main
+
+  appcast:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+
+      - name: Update Sparkle appcast
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          ZIP_LENGTH: ${{ needs.build.outputs.zip-length }}
+          ED_SIGNATURE: ${{ needs.build.outputs.ed-signature }}
+        run: |
+          PUB_DATE=$(date -u "+%a, %d %b %Y %H:%M:%S +0000")
+          APPCAST_ACTION=$(python3 scripts/update_appcast.py appcast.xml \
+            "$VERSION" "$BUILD" "$ZIP_LENGTH" "$ED_SIGNATURE" "$PUB_DATE")
+          if [ "$APPCAST_ACTION" = "present" ]; then
+            echo "The appcast already lists $VERSION"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add appcast.xml
+          git commit -m "chore: update appcast for v${VERSION}"
+          git push origin HEAD:main

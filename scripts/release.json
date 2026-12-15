@@ -1,0 +1,21 @@
+{
+  "name": "Stagefright",
+  "repository": "nielsmadan/stagefright",
+  "workflow": "release.yml",
+  "branch": "main",
+  "version_parts": 3,
+  "initial_version": "0.1.0",
+  "sign": true,
+  "changelog": "CHANGELOG.md",
+  "tools": ["git", "python3", "just", "swift", "swiftformat", "swiftlint", "ruby"],
+  "preflight": [["just", "check"]],
+  "stages": [
+    {
+      "files": ["Packaging/Info.plist"],
+      "commands": [["python3", "scripts/prepare_release.py", "{version}"]],
+      "checks": [["just", "check-release-config", "{tag}"]],
+      "message": "chore: release {version}"
+    }
+  ],
+  "success_message": "GitHub Actions signs, notarizes and publishes the zip and DMG, then updates the Homebrew cask and the Sparkle appcast."
+}

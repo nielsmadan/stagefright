@@ -1,0 +1,18 @@
+pre-commit:
+  commands:
+    format:
+      glob: "*.swift"
+      run: just format {staged_files}
+      stage_fixed: true
+      priority: 1
+    lint:
+      glob: "*.swift"
+      run: just lint {staged_files}
+      priority: 2
+
+pre-push:
+  piped: true
+  commands:
+    check:
+      run: curtains run -- just check
+      priority: 1

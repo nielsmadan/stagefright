@@ -11,6 +11,8 @@ just build
 open build/Stagefright.app
 ```
 
+To work on Stagefright, run `just setup` once: it resolves the packages, installs the pinned formatter and linter with mise and the Git hooks, and checks the tools. `AGENTS.md` lists the development commands, and [Releasing](docs/release.md) describes the signed release, Homebrew cask and Sparkle updates.
+
 Open **Settings → Bindings**, choose the Cloudflare or GitHub preset, select the installed executable, and enter its token and an agent-visible description of what it can do. Agents can discover available binding IDs and descriptions with the MCP tool `list_bindings`. For a mise install, use the path from `mise which cf` or `mise which gh`. Avoid wrappers or shims that depend on your shell’s PATH. For a script-based `cf` install, check that its interpreter is available to Stagefright. The Cloudflare preset uses `CLOUDFLARE_API_TOKEN` and the GitHub preset uses `GH_TOKEN`. You can create named bindings for different accounts or programs. Under **Attached commands**, add other programs that use the credential, such as `tofu` when it calls `gh`. Only the app manages these Keychain entries. [Credential and process boundaries](docs/execution.md)
 
 Developers can browse the native UI with synthetic requests using `just workbench`. [Design workbench](docs/design/workbench.md)
