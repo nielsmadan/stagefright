@@ -22,5 +22,9 @@
     <string>15.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>SUFeedURL</key>
+    <string>https://raw.githubusercontent.com/nielsmadan/stagefright/main/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>ByiS8mdKV39odq/JS41ULfarLlsqcBIQqg+DLejXg2o=</string>
 </dict>
 </plist>

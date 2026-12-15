@@ -7,8 +7,12 @@ case "$configuration" in
     *) printf 'Use debug or release.\n' >&2; exit 2 ;;
 esac
 identity="${STAGEFRIGHT_SIGN_IDENTITY:--}"
-swift build --configuration "$configuration"
-products="$(swift build --configuration "$configuration" --show-bin-path)"
+build=(--configuration "$configuration")
+if [ "$configuration" = release ]; then
+    build+=(--arch arm64 --arch x86_64)
+fi
+swift build "${build[@]}"
+products="$(swift build "${build[@]}" --show-bin-path)"
 
 mkdir -p build
 work="$(mktemp -d build/.package.XXXXXXXX)"
@@ -17,10 +21,11 @@ trap 'rm -rf "$work"' EXIT
 app="$work/Stagefright.app"
 contents="$app/Contents"
 resources="$contents/Resources"
-mkdir -p "$contents/MacOS" "$contents/Helpers" "$resources"
+mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Frameworks" "$resources"
 cp Packaging/Info.plist "$contents/Info.plist"
 install -m 755 "$products/StagefrightApp" "$contents/MacOS/StagefrightApp"
 install -m 755 "$products/stagefright" "$contents/Helpers/stagefright"
+/usr/bin/ditto "$products/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
 
 shopt -s nullglob
 for resource in "$products"/*.bundle; do
@@ -61,8 +66,20 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil --convert icns --output "$resources/Stagefright.icns" "$iconset"
 
-/usr/bin/codesign --force --sign "$identity" --timestamp=none "$contents/Helpers/stagefright"
-/usr/bin/codesign --force --sign "$identity" --timestamp=none "$app"
+if [ "$identity" = - ]; then
+    sign=(/usr/bin/codesign --force --sign - --timestamp=none)
+else
+    sign=(/usr/bin/codesign --force --sign "$identity" --options runtime --timestamp)
+fi
+# Inside-out, as Sparkle documents for signing outside Xcode; never --deep.
+sparkle="$contents/Frameworks/Sparkle.framework"
+"${sign[@]}" "$sparkle/Versions/B/XPCServices/Installer.xpc"
+"${sign[@]}" --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+"${sign[@]}" "$sparkle/Versions/B/Autoupdate"
+"${sign[@]}" "$sparkle/Versions/B/Updater.app"
+"${sign[@]}" "$sparkle"
+"${sign[@]}" "$contents/Helpers/stagefright"
+"${sign[@]}" "$app"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
 
 rm -rf build/Stagefright.app

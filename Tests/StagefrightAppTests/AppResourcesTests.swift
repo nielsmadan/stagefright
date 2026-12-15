@@ -21,3 +21,12 @@ import Testing
     #expect(image.lastPathComponent == "status-template.png")
     #expect(FileManager.default.isReadableFile(atPath: image.path))
 }
+
+@Test func updatesStartOnlyInAnAppWithAFeedAndPublicKey() {
+    let app = URL(fileURLWithPath: "/Applications/Stagefright.app")
+    let info = ["SUFeedURL": "https://example.com/appcast.xml", "SUPublicEDKey": "c2lnbmluZy1rZXk="]
+    #expect(AppUpdates.isConfigured(bundleURL: app, info: info))
+    #expect(!AppUpdates.isConfigured(bundleURL: app, info: info.merging(["SUPublicEDKey": ""]) { $1 }))
+    #expect(!AppUpdates.isConfigured(bundleURL: app, info: info.filter { $0.key != "SUFeedURL" }))
+    #expect(!AppUpdates.isConfigured(bundleURL: URL(fileURLWithPath: "/tmp/debug"), info: info))
+}

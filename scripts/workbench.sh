@@ -16,6 +16,9 @@ shopt -s nullglob
 for resource in "$bin"/*.bundle; do
     ditto "$resource" "$bundle/Contents/Resources/${resource##*/}"
 done
+mkdir -p "$bundle/Contents/Frameworks"
+rm -rf "$bundle/Contents/Frameworks/Sparkle.framework"
+ditto "$bin/Sparkle.framework" "$bundle/Contents/Frameworks/Sparkle.framework"
 cp design/catalog.json "$bundle/Contents/Resources/catalog.json"
 cp design/Info.plist "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle"

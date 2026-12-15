@@ -18,6 +18,9 @@ struct StagefrightApplication: App {
         .defaultSize(width: 940, height: 610)
         .windowResizability(.contentMinSize)
         .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton(updates: delegate.updates)
+            }
             CommandGroup(after: .newItem) {
                 Button("Review Requests") { delegate.showReview() }
             }
@@ -33,6 +36,7 @@ struct StagefrightApplication: App {
 final class StagefrightDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     static let reviewWindowID = "review"
     let model = ReviewModel()
+    let updates = AppUpdates()
     let notifications = Bundle.main.bundleURL.pathExtension == "app" ? RequestNotifications() : nil
     lazy var shortcuts = ReviewShortcuts { [weak self] in self?.showReview() }
     var requestChanged: ((RequestStoreChange) -> Void)?
@@ -72,6 +76,7 @@ final class StagefrightDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
             logger.error("Could not register the open shortcut: \(error.localizedDescription, privacy: .public)")
         }
         installStatusItem()
+        updates.start()
         do {
             let runtime = try StagefrightRuntime()
             model.connect(runtime)
