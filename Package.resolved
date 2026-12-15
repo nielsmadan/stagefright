@@ -1,5 +1,5 @@
 {
-  "originHash" : "b3bfb2b6aba6a097ece0f46d46cb0658285a3e5c67793871092ab631c4ffd91c",
+  "originHash" : "219419372e2b84409dbd3e614991d55eb264b2df8da0b6e8cef59c75e4d72936",
   "pins" : [
     {
       "identity" : "camlock",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
       "state" : {
-        "revision" : "5581748cef2bae787496fe6d61139aebe0a451f6",
-        "version" : "2.8.1"
+        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
+        "version" : "2.10.1"
       }
     },
     {
