@@ -49,8 +49,8 @@ struct CheckedDirectory {
         try descriptor.configureForSpawn()
         self.path = path
         self.descriptor = descriptor
-        identity = Self.identity(metadata)
-        effectivePath = try Self.path(of: descriptor)
+        self.identity = Self.identity(metadata)
+        self.effectivePath = try Self.path(of: descriptor)
         try verifyPath()
     }
 
@@ -102,8 +102,8 @@ struct CheckedExecutable {
         }
         self.path = path
         self.descriptor = descriptor
-        sha256 = digest
-        fingerprint = initial
+        self.sha256 = digest
+        self.fingerprint = initial
         try verifyPath()
     }
 
@@ -142,14 +142,14 @@ struct CheckedExecutable {
         let changedNanoseconds: Int
 
         init(_ value: stat) {
-            device = value.st_dev
-            inode = value.st_ino
-            mode = value.st_mode
-            size = value.st_size
-            modifiedSeconds = value.st_mtimespec.tv_sec
-            modifiedNanoseconds = value.st_mtimespec.tv_nsec
-            changedSeconds = value.st_ctimespec.tv_sec
-            changedNanoseconds = value.st_ctimespec.tv_nsec
+            self.device = value.st_dev
+            self.inode = value.st_ino
+            self.mode = value.st_mode
+            self.size = value.st_size
+            self.modifiedSeconds = value.st_mtimespec.tv_sec
+            self.modifiedNanoseconds = value.st_mtimespec.tv_nsec
+            self.changedSeconds = value.st_ctimespec.tv_sec
+            self.changedNanoseconds = value.st_ctimespec.tv_nsec
         }
     }
 }

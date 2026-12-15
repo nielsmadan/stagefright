@@ -21,7 +21,7 @@ struct ReviewWindow: View {
             ReviewWindowWitness { delegate.registerReviewWindow($0) }
         }
         .background {
-            if isKey && model.ruleDraft == nil && model.denialDraft == nil && model.presentedResult == nil {
+            if isKey, model.ruleDraft == nil, model.denialDraft == nil, model.presentedResult == nil {
                 Color.clear
                     .frame(width: 0, height: 0)
                     .activeShortcutContext(delegate.shortcuts.review) { action, _ in delegate.handle(action) }
@@ -144,7 +144,7 @@ struct ReviewWindow: View {
     }
 
     @ViewBuilder
-    private func settingsLink<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+    private func settingsLink(@ViewBuilder label: () -> some View) -> some View {
         if let openBindingSettings {
             Button(action: openBindingSettings, label: label)
         } else {
@@ -183,10 +183,10 @@ struct ReviewWindow: View {
                 model.revealRule(id)
                 openSettings()
             })
-                .id(presentation)
-                .onAppear { model.setPresented(true, for: presentation) }
-                .onDisappear { model.setPresented(false, for: presentation) }
-        } else if model.runtime == nil && showsStartupProgress {
+            .id(presentation)
+            .onAppear { model.setPresented(true, for: presentation) }
+            .onDisappear { model.setPresented(false, for: presentation) }
+        } else if model.runtime == nil, showsStartupProgress {
             ProgressView("Opening Stagefright…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -194,8 +194,8 @@ struct ReviewWindow: View {
                 Label("No pending requests", systemImage: "checkmark.seal")
             } description: {
                 Text(model.bindings.isEmpty
-                     ? "Add a credential binding to receive command requests."
-                     : "Command requests will appear here when an agent submits them.")
+                    ? "Add a credential binding to receive command requests."
+                    : "Command requests will appear here when an agent submits them.")
             } actions: {
                 if model.bindings.isEmpty {
                     settingsLink { Text("Open Settings") }
@@ -424,8 +424,9 @@ private struct RequestDetail: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Requested grant · " + mode.label).font(.headline)
                     Text(request.approvalSession == nil
-                         ? "Anyone with the private grant handle can repeat this exact command in this directory."
-                         : "Only this paired session can use the grant handle to repeat this exact command in this directory.").font(.callout)
+                        ? "Anyone with the private grant handle can repeat this exact command in this directory."
+                        : "Only this paired session can use the grant handle to repeat this exact command in this directory.")
+                        .font(.callout)
                     Button("Grant & Run") { model.approve(presentation, grantRequestedScope: true) }
                         .disabled(!model.canApprove(presentation))
                 }
@@ -433,8 +434,8 @@ private struct RequestDetail: View {
             if let saved = model.savedRulesByRequest[record.id] {
                 HStack {
                     Label(saved.session == nil
-                          ? "Rule saved for any session. This request is still pending."
-                          : "Rule saved for this session. This request is still pending.", systemImage: "checkmark.circle")
+                        ? "Rule saved for any session. This request is still pending."
+                        : "Rule saved for this session. This request is still pending.", systemImage: "checkmark.circle")
                     Spacer()
                     Button("View rule") { viewRule(saved.id) }
                 }.font(.callout)
@@ -453,7 +454,7 @@ private struct RequestDetail: View {
             if model.isPreview {
                 Text("Preview only. Review actions and command execution are disabled.")
                     .font(.caption).foregroundStyle(.secondary)
-            } else if model.bindingProblem(for: request) == nil && !model.selection.isEndVisible {
+            } else if model.bindingProblem(for: request) == nil, !model.selection.isEndVisible {
                 Text("Scroll through the exact command to approve it or create a rule.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -488,8 +489,10 @@ private struct UnattachedWarning: View {
 
     var body: some View {
         Label {
-            Text("Not attached to this binding. The agent chose this program, and it receives \(variable) if you approve. Check what it is before approving.")
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Not attached to this binding. The agent chose this program, and it receives \(variable) if you approve. Check what it is before approving."
+            )
+            .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         }
@@ -564,7 +567,7 @@ struct DenialSheet: View {
             Text("The command won’t run. The caller can read the reason, if you add one.")
                 .foregroundStyle(.secondary)
             TextField("Optional reason", text: Binding(get: { editor.reason }, set: { editor.edit($0) }), axis: .vertical)
-                .lineLimit(3...7)
+                .lineLimit(3 ... 7)
                 .textFieldStyle(.roundedBorder)
                 .focused($editingReason)
             if let error {
@@ -608,8 +611,8 @@ private struct CommandSummary: View {
                     .truncationMode(.middle)
                     .lineLimit(1)
             } icon: { Image(systemName: "folder") }
-            .font(.caption.monospaced())
-            .foregroundStyle(.secondary)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
         }
         .environment(\.layoutDirection, .leftToRight)
     }
@@ -713,7 +716,6 @@ private extension RequestState {
         }
     }
 }
-
 
 private extension RequestRecord {
     var approvalLabel: String {

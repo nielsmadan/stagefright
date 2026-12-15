@@ -197,7 +197,11 @@ public final class RequestStore: Sendable {
                 guard let authority = authority.withLock({ $0 }) else {
                     throw RequestStoreError.invalidRequest("Rule authorization storage is unavailable.")
                 }
-                let existing = try database.read(Self.rulesForBinding, [.text(rule.bindingID), .integer(Int64(rule.revision))], Self.decodeRule)
+                let existing = try database.read(
+                    Self.rulesForBinding,
+                    [.text(rule.bindingID), .integer(Int64(rule.revision))],
+                    Self.decodeRule
+                )
                 if let saved = try existing.first(where: { try $0.hasSamePolicy(as: rule) && authority.permits($0) }) { return saved }
                 try database.write("INSERT INTO approval_rules(id, binding, revision, definition) VALUES (?, ?, ?, ?)",
                                    [.text(rule.id.uuidString), .text(rule.bindingID), .integer(Int64(rule.revision)), .blob(data)])
@@ -258,7 +262,11 @@ public final class RequestStore: Sendable {
                     request.command, binding: binding.definition, inspected: inspectedCommand?.executable
                 )
                 let seedDigest = request.grantMode.flatMap { _ in request.grantHandle.map(RequestReceipt.digest) }
-                if let seedDigest, try !database.read("SELECT 1 FROM requests WHERE grant_seed_digest = ?", [.blob(seedDigest)], { $0.integer(0) }).isEmpty {
+                if let seedDigest, try !database.read(
+                    "SELECT 1 FROM requests WHERE grant_seed_digest = ?",
+                    [.blob(seedDigest)],
+                    { $0.integer(0) }
+                ).isEmpty {
                     throw RequestStoreError.invalidRequest("That grant key already belongs to another request.")
                 }
                 let id = UUID()
@@ -277,7 +285,8 @@ public final class RequestStore: Sendable {
                 if request.codexEnvironment != nil {
                     try database.write("INSERT INTO codex_notices (request_id) VALUES (?)", [.text(id.uuidString)])
                 }
-                if request.grantMode == nil, onAutoApproval != nil, acceptingRules.load(ordering: .relaxed), let authority = authority.withLock({ $0 }) {
+                if request.grantMode == nil, onAutoApproval != nil, acceptingRules.load(ordering: .relaxed),
+                   let authority = authority.withLock({ $0 }) {
                     let snapshot = RequestSnapshot(
                         id: id, binding: binding, executable: executable, origin: origin,
                         startedAs: executable.startName(for: request.command), arguments: request.arguments,
@@ -293,12 +302,13 @@ public final class RequestStore: Sendable {
                             UPDATE requests SET state = 'approved', approval_rule = ?,
                                 automatic_score_model = ?, automatic_score_revision = ? WHERE id = ?
                             """, [.text(matched.id.uuidString), model.map(SQLiteValue.text) ?? .null,
-                                  .integer(model == nil ? 0 : 1), .text(id.uuidString)])
+                              .integer(model == nil ? 0 : 1), .text(id.uuidString)])
                         return (RequestResult(id: id, state: .approved, completion: nil), true, (snapshot, matched))
                     }
                 }
                 if request.grantMode == nil, request.grantHandle != nil {
-                    throw RequestStoreError.invalidRequest("No active grant covers this attempt. Submit without the handle for fresh review.")
+                    throw RequestStoreError
+                        .invalidRequest("No active grant covers this attempt. Submit without the handle for fresh review.")
                 }
                 return (RequestResult(id: id, state: .pending, completion: nil), true, nil)
             }
@@ -337,7 +347,10 @@ public final class RequestStore: Sendable {
                                              [.text(rule.id.uuidString)]) { $0.integer(0) }
                 guard busy.isEmpty else { throw RequestStoreError.invalidRequest("An attempt is already in progress for this grant.") }
                 do { return try authority.permits(rule) ? rule : nil }
-                catch { throw RequestStoreError.invalidRequest("Stagefright could not access the grant in Keychain. Retry when Keychain is available.") }
+                catch {
+                    throw RequestStoreError
+                        .invalidRequest("Stagefright could not access the grant in Keychain. Retry when Keychain is available.")
+                }
             }
             return (try? authority.permits(rule)) == true ? rule : nil
         }
@@ -466,7 +479,11 @@ public final class RequestStore: Sendable {
                 }
                 let claimID = UUID()
                 if let ruleID {
-                    let stored = try database.read("SELECT definition FROM approval_rules WHERE id = ?", [.text(ruleID.uuidString)], Self.decodeRule).first
+                    let stored = try database.read(
+                        "SELECT definition FROM approval_rules WHERE id = ?",
+                        [.text(ruleID.uuidString)],
+                        Self.decodeRule
+                    ).first
                     let seed = approvedSeeds.withLock { $0.removeValue(forKey: reviewed.id) }
                     do {
                         guard let rule = stored, rule.id == ruleID else { throw RequestStoreError.reviewChanged }
@@ -662,8 +679,11 @@ public final class RequestStore: Sendable {
 
     public func unfinishedRuleAssessments() throws -> [RequestRecord] {
         try database.withLock {
-            try $0.read(Self.recordSQL + " WHERE approval_rule IS NOT NULL AND automatic_score_revision > 0 AND automatic_score_completion IS NULL",
-                        [], Self.decodeRecord)
+            try $0.read(
+                Self.recordSQL + " WHERE approval_rule IS NOT NULL AND automatic_score_revision > 0 AND automatic_score_completion IS NULL",
+                [],
+                Self.decodeRecord
+            )
         }
     }
 
@@ -673,7 +693,7 @@ public final class RequestStore: Sendable {
                 UPDATE requests SET automatic_score_revision = automatic_score_revision + 1,
                     automatic_score_completion = NULL, automatic_score_model = ?
                 WHERE id = ? AND approval_rule IS NOT NULL RETURNING automatic_score_revision
-                """, [model.map(SQLiteValue.text) ?? .null, .text(id.uuidString)], { $0.integer(0) }).first
+                """, [model.map(SQLiteValue.text) ?? .null, .text(id.uuidString)]) { $0.integer(0) }.first
         }
         guard let revision else { return nil }
         onChange(.scoresChanged)
@@ -865,11 +885,10 @@ public final class RequestStore: Sendable {
         let stored = try JSONDecoder().decode(StoredSubmission.self, from: submission)
         let score = try row.blob(8).map { try JSONDecoder().decode(ScoreCompletion.self, from: $0) }
         let automatic = try row.blob(12).map { try JSONDecoder().decode(ScoreCompletion.self, from: $0) }
-        let denialSuggestion: String?
-        if case .scored(let assessment) = score, assessment.recommendation == .deny {
-            denialSuggestion = row.text(10) ?? assessment.denialReason
+        let denialSuggestion: String? = if case .scored(let assessment) = score, assessment.recommendation == .deny {
+            row.text(10) ?? assessment.denialReason
         } else {
-            denialSuggestion = nil
+            nil
         }
         let executable = stored.executable ?? binding.definition.primaryExecutable
         let origin = stored.origin ?? .primary
@@ -1034,20 +1053,20 @@ private struct StoredSubmission: Codable {
         _ request: SubmitRequest, identity: WorkingDirectoryIdentity, effectiveDirectory: String?,
         executable: PinnedExecutable, origin: CommandOrigin
     ) {
-        grantMode = request.grantMode
-        grantHandleDigest = request.grantHandle.map(RequestReceipt.digest)
-        command = request.command
-        automaticMatch = request.binding == nil
+        self.grantMode = request.grantMode
+        self.grantHandleDigest = request.grantHandle.map(RequestReceipt.digest)
+        self.command = request.command
+        self.automaticMatch = request.binding == nil
         self.executable = executable
         self.origin = origin
-        arguments = request.arguments
-        directory = request.directory
+        self.arguments = request.arguments
+        self.directory = request.directory
         self.effectiveDirectory = effectiveDirectory
-        reason = request.reason
-        codexThreadID = request.codexThreadID
-        codexEnvironment = request.codexEnvironment
-        approvalSession = ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
-        directoryIdentity = identity
+        self.reason = request.reason
+        self.codexThreadID = request.codexThreadID
+        self.codexEnvironment = request.codexEnvironment
+        self.approvalSession = ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
+        self.directoryIdentity = identity
     }
 
     func matches(_ request: SubmitRequest) -> Bool {
@@ -1063,8 +1082,8 @@ private struct StoredSubmission: Codable {
     }
 }
 
-extension BindingSummary {
-    public static func validateDescription(_ description: String) throws {
+public extension BindingSummary {
+    static func validateDescription(_ description: String) throws {
         guard validText(description, limit: 2048) else {
             throw RequestStoreError.invalidBinding("Enter an agent-visible description within 2 KiB.")
         }
@@ -1096,11 +1115,12 @@ private func validate(_ binding: BindingDefinition) throws {
 
 private func validate(_ request: SubmitRequest) throws {
     if let handle = request.grantHandle {
-        guard RequestReceipt.isValid(handle), handle != request.receipt else { throw RequestStoreError.invalidRequest("Invalid grant handle.") }
+        guard RequestReceipt.isValid(handle),
+              handle != request.receipt else { throw RequestStoreError.invalidRequest("Invalid grant handle.") }
     } else if request.grantMode != nil {
         throw RequestStoreError.invalidRequest("A grant request requires a private handle.")
     }
-    if case .duration(let seconds) = request.grantMode, !(1...Int(Int32.max)).contains(seconds) {
+    if case .duration(let seconds) = request.grantMode, !(1 ... Int(Int32.max)).contains(seconds) {
         throw RequestStoreError.invalidRequest("Invalid grant duration.")
     }
     guard RequestReceipt.isValid(request.receipt) else { throw RequestStoreError.invalidReceipt }
@@ -1135,18 +1155,18 @@ private func validate(_ request: SubmitRequest) throws {
 }
 
 private func asciiLetter(_ byte: UInt8) -> Bool {
-    (65...90).contains(byte) || (97...122).contains(byte)
+    (65 ... 90).contains(byte) || (97 ... 122).contains(byte)
 }
 
 private func validBindingID(_ id: String) -> Bool {
-    (1...64).contains(id.utf8.count) && id.utf8.allSatisfy {
-        asciiLetter($0) || (48...57).contains($0) || [45, 46, 95].contains($0)
+    (1 ... 64).contains(id.utf8.count) && id.utf8.allSatisfy {
+        asciiLetter($0) || (48 ... 57).contains($0) || [45, 46, 95].contains($0)
     }
 }
 
 private func validEnvironmentVariable(_ name: String) -> Bool {
     guard let first = name.utf8.first, name.utf8.count <= 256, asciiLetter(first) || first == 95 else { return false }
-    return name.utf8.dropFirst().allSatisfy { asciiLetter($0) || (48...57).contains($0) || $0 == 95 }
+    return name.utf8.dropFirst().allSatisfy { asciiLetter($0) || (48 ... 57).contains($0) || $0 == 95 }
 }
 
 private func validText(_ value: String, limit: Int) -> Bool {
@@ -1155,7 +1175,7 @@ private func validText(_ value: String, limit: Int) -> Bool {
 
 private func validCommand(_ command: String) -> Bool {
     if command.hasPrefix("/") { return absolutePath(command) }
-    return (1...255).contains(command.utf8.count) && !command.utf8.contains(0) && !command.utf8.contains(47)
+    return (1 ... 255).contains(command.utf8.count) && !command.utf8.contains(0) && !command.utf8.contains(47)
         && command != "." && command != ".."
 }
 

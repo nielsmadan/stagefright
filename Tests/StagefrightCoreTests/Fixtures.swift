@@ -11,7 +11,7 @@ struct TestFixture {
         let directory = try path.withUnsafeMutableBufferPointer { path in
             String(cString: try #require(mkdtemp(path.baseAddress)))
         }
-        paths = StagefrightPaths(directory: URL(fileURLWithPath: directory, isDirectory: true))
+        self.paths = StagefrightPaths(directory: URL(fileURLWithPath: directory, isDirectory: true))
     }
 
     func store() throws -> RequestStore {

@@ -10,7 +10,7 @@ public enum GrantMode: Equatable, Sendable, Codable {
         let units: [Character: Int] = ["s": 1, "m": 60, "h": 3600, "d": 86400]
         let digits = value.dropLast()
         guard let suffix = value.last, let factor = units[suffix], !digits.isEmpty,
-              digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              digits.utf8.allSatisfy({ (48 ... 57).contains($0) }),
               let amount = Int(digits), amount > 0, amount <= Int(Int32.max) / factor else {
             throw RequestStoreError.invalidRequest("Use until-success or a positive duration such as 5m, 1h or 6h.")
         }
@@ -48,16 +48,16 @@ public struct TemporaryGrant: Codable, Sendable {
         self.handleDigest = handleDigest
         switch mode {
         case .untilSuccess:
-            bootID = nil
-            continuousDeadline = nil
-            expiresAt = nil
+            self.bootID = nil
+            self.continuousDeadline = nil
+            self.expiresAt = nil
         case .duration(let seconds):
             guard let boot = Self.currentBoot else {
                 throw RequestStoreError.invalidRequest("Could not verify the system clock for a timed grant.")
             }
-            bootID = boot
-            continuousDeadline = Self.continuousSeconds + Double(seconds)
-            expiresAt = date.addingTimeInterval(Double(seconds))
+            self.bootID = boot
+            self.continuousDeadline = Self.continuousSeconds + Double(seconds)
+            self.expiresAt = date.addingTimeInterval(Double(seconds))
         }
     }
 

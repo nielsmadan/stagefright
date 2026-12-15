@@ -1,6 +1,6 @@
 import Foundation
-import Testing
 @testable import StagefrightApp
+import Testing
 
 @Test func statusTemplateResolvesFromTheInstalledApp() throws {
     let app = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).app", isDirectory: true)

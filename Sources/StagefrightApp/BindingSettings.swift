@@ -94,14 +94,14 @@ struct BindingSettings: View {
                 Button {
                     editor = .new
                 } label: { Label("Add Binding", systemImage: "plus") }
-                .disabled(model.runtime == nil || working)
+                    .disabled(model.runtime == nil || working)
 
                 Button {
                     removal = selected
                 } label: { Label("Remove Binding", systemImage: "minus") }
-                .labelStyle(.iconOnly)
-                .help("Remove selected binding")
-                .disabled(selected == nil || working)
+                    .labelStyle(.iconOnly)
+                    .help("Remove selected binding")
+                    .disabled(selected == nil || working)
 
                 Spacer()
                 if working { ProgressView().controlSize(.small) }
@@ -254,8 +254,9 @@ private struct BindingEditor: View {
                 TextField("Binding ID", text: $name, prompt: Text("e.g. gh or deploy"))
                     .disabled(!isNew)
                 TextField("Description visible to agents", text: $agentDescription,
-                          prompt: Text(isNew ? "Required, e.g. can manage issues in work repositories" : "What can this credential do?"), axis: .vertical)
-                    .lineLimit(2...4)
+                          prompt: Text(isNew ? "Required, e.g. can manage issues in work repositories" : "What can this credential do?"),
+                          axis: .vertical)
+                    .lineLimit(2 ... 4)
                 LabeledContent("Executable") {
                     TextField("Absolute path", text: $executable, prompt: Text("/path/to/executable"))
                         .labelsHidden()
@@ -350,8 +351,8 @@ private struct AttachedCommandsField: View {
                     Button {
                         paths.removeAll { $0 == path }
                     } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.borderless)
-                    .help("Detach this command")
+                        .buttonStyle(.borderless)
+                        .help("Detach this command")
                 }
             }
             HStack {

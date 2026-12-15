@@ -25,7 +25,7 @@ struct ScoringOptions: Codable, Equatable {
     private static func modelID(_ input: String) throws -> String {
         let model = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if model.isEmpty { return "" }
-        guard model.utf8.count <= 255, model.utf8.allSatisfy({ (33...126).contains($0) }),
+        guard model.utf8.count <= 255, model.utf8.allSatisfy({ (33 ... 126).contains($0) }),
               let separator = model.firstIndex(of: "/"), separator != model.startIndex,
               model.index(after: separator) != model.endIndex else {
             throw ScoringConfigurationError.invalidModel
@@ -77,6 +77,7 @@ final class ScoringController {
         if invalidEnvironmentKey { return "Invalid key · check OPENROUTER_API_KEY for whitespace or unsupported characters" }
         return environmentKey == nil ? "Missing key · launch with OPENROUTER_API_KEY" : "Environment key available"
     }
+
     var hasSelectedKey: Bool { options.source == .appKey ? hasStoredKey : environmentKey != nil }
     var offersSecondOpinion: Bool { !options.secondOpinionModel.isEmpty && hasSelectedKey && configurationFailures[.secondOpinion] == nil }
 
@@ -103,7 +104,7 @@ final class ScoringController {
         self.settingsURL = settingsURL
         self.credentials = credentials
         self.environmentKey = environmentKey.flatMap { try? OpenRouterKeychain.validate($0) }
-        invalidEnvironmentKey = environmentKey != nil && self.environmentKey == nil
+        self.invalidEnvironmentKey = environmentKey != nil && self.environmentKey == nil
         self.transport = transport
     }
 
@@ -148,18 +149,18 @@ final class ScoringController {
                 self.isAccessingKeychain = false
                 self.keyLoad = nil
             }
-            guard !self.stopped else { return }
+            guard !stopped else { return }
             switch result {
             case .success(let key):
-                self.didLoadKey = true
-                self.storedKey = key
-                if self.options.source == .appKey {
-                    self.updateScoring(Self.kinds, retryFailures: false)
+                didLoadKey = true
+                storedKey = key
+                if options.source == .appKey {
+                    updateScoring(Self.kinds, retryFailures: false)
                 }
             case .failure(let error):
-                self.credentialError = error.localizedDescription
-                if self.options.source == .appKey {
-                    self.updateScoring(Self.kinds, retryFailures: false)
+                credentialError = error.localizedDescription
+                if options.source == .appKey {
+                    updateScoring(Self.kinds, retryFailures: false)
                 }
             }
         }
@@ -254,7 +255,7 @@ final class ScoringController {
                 let attempts = running.removeValue(forKey: kind) ?? [:]
                 for attempt in attempts.values { attempt.task.cancel() }
                 waiting.removeValue(forKey: kind)
-                if kind == .automatic && scorers[kind] != nil {
+                if kind == .automatic, scorers[kind] != nil {
                     try startAutomatic(records, retryFailures: retryFailures)
                 } else if kind != .automatic || !waitingForAutomaticKey {
                     try recover(records, kind: kind)
@@ -292,7 +293,7 @@ final class ScoringController {
             let state = kind == .automatic ? record.automaticScore : record.score
             guard state.isPending else { continue }
             let finished = try store.finishScore(record.id, revision: state.revision, kind: kind, with: .failed(message: Self.interrupted))
-            if finished && reportInterruption && state.model == options.model(for: kind) {
+            if finished, reportInterruption, state.model == options.model(for: kind) {
                 assessmentFailures[kind] = Self.interrupted
             }
         }
@@ -333,9 +334,9 @@ final class ScoringController {
             let id = job.request.id
             let task = Task { [weak self] in
                 let result = await scorer.score(job.request, kind: kind)
-                guard let self, !Task.isCancelled, self.running[kind]?[id]?.job.revision == job.revision else { return }
-                self.running[kind]?.removeValue(forKey: id)
-                self.perform {
+                guard let self, !Task.isCancelled, running[kind]?[id]?.job.revision == job.revision else { return }
+                running[kind]?.removeValue(forKey: id)
+                perform {
                     if try self.store.finishScore(id, revision: job.revision, kind: kind, with: result) {
                         switch result {
                         case .scored: self.assessmentFailures[kind] = nil
@@ -343,7 +344,7 @@ final class ScoringController {
                         }
                     }
                 }
-                self.pump(kind)
+                pump(kind)
             }
             running[kind, default: [:]][id] = Running(job: job, task: task)
         }

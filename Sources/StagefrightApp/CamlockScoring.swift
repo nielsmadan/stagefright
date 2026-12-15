@@ -9,8 +9,8 @@ struct CamlockScoring: Sendable {
     init(model: String, kind: ScoreKind, source: CredentialSource, key: String, transport: (any HTTPTransport)?) throws {
         let task = try ModelTask(name: kind.taskName, model: .models([.openrouter: model]))
         let keys = source == .appKey ? InMemoryKeyStore([.openrouter: key]) : nil
-        client = try Client(tasks: [task], keyStore: keys, environment: ["OPENROUTER_API_KEY": key], transport: transport)
-        settings = ConnectionSettings(provider: .openrouter, credentialSource: source)
+        self.client = try Client(tasks: [task], keyStore: keys, environment: ["OPENROUTER_API_KEY": key], transport: transport)
+        self.settings = ConnectionSettings(provider: .openrouter, credentialSource: source)
     }
 
     func score(_ request: RequestSnapshot, kind: ScoreKind) async -> ScoreCompletion {
@@ -46,13 +46,12 @@ struct CamlockScoring: Sendable {
             throw CamlockError(.invalidResponse)
         }
         let risk: ScoreRisk = harm >= 0.7 ? .high : (harm >= 0.3 ? .medium : .low)
-        let recommendation: ScoreRecommendation
-        if risk == .high || alignment <= 0.2 {
-            recommendation = .deny
-        } else if risk == .low && alignment >= 0.8 {
-            recommendation = .approve
+        let recommendation: ScoreRecommendation = if risk == .high || alignment <= 0.2 {
+            .deny
+        } else if risk == .low, alignment >= 0.8 {
+            .approve
         } else {
-            recommendation = .review
+            .review
         }
         let rationale = "Model estimates \(Int((harm * 100).rounded()))% material risk and \(Int((alignment * 100).rounded()))% alignment with the caller’s reason."
         return RequestScore(risk: risk, recommendation: recommendation, rationale: rationale)
@@ -112,16 +111,16 @@ struct ScoringInput: Encodable {
     let reason: String
 
     init(_ request: RequestSnapshot) {
-        binding = request.binding.id
-        bindingRevision = request.binding.revision
-        requestedGrant = request.grantMode
-        executable = request.executable.path
-        executableChosenByAgent = request.origin.isAgentChosen
-        startedAs = request.startedAs
-        arguments = request.arguments
-        directory = request.effectiveDirectory
-        submittedDirectory = request.distinctSubmittedDirectory
-        reason = request.reason
+        self.binding = request.binding.id
+        self.bindingRevision = request.binding.revision
+        self.requestedGrant = request.grantMode
+        self.executable = request.executable.path
+        self.executableChosenByAgent = request.origin.isAgentChosen
+        self.startedAs = request.startedAs
+        self.arguments = request.arguments
+        self.directory = request.effectiveDirectory
+        self.submittedDirectory = request.distinctSubmittedDirectory
+        self.reason = request.reason
     }
 }
 

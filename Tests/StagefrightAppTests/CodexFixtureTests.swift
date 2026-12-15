@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
+@testable import StagefrightApp
 import StagefrightCore
 import Testing
-@testable import StagefrightApp
 
 #if DEBUG
 @Test(
@@ -38,7 +38,12 @@ func packedHelperAndRealCodexUseTheSameIsolatedIdleThreads() async throws {
         "STAGEFRIGHT_STATE_DIR": state.path, "STAGEFRIGHT_QA": "1",
     ]
     let queue = CodexQueue(environment: environment, accountHome: home.path)
-    let registration = AgentRegistration(helper: helper, paths: StagefrightPaths(directory: state), home: home.path, environment: environment)
+    let registration = AgentRegistration(
+        helper: helper,
+        paths: StagefrightPaths(directory: state),
+        home: home.path,
+        environment: environment
+    )
     let plan = try registration.previewInstall(.direct, harness: .codex)
     let planProblem = plan.summary.error?.message ?? plan.summary.changes.compactMap(\.error?.message).first ?? "Unapplicable preview"
     try #require(plan.summary.applicable, Comment(rawValue: planProblem))

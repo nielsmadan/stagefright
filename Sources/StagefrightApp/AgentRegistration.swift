@@ -382,7 +382,7 @@ struct AgentRegistration: Sendable {
         _ payload: AgentRegistrationPlan.Payload, harness: AgentHarness, location: AgentRegistrationLocation, removing: Bool,
         loadoutHarnesses: Set<Agent>
     ) throws -> AgentRegistrationPlan {
-        return AgentRegistrationPlan(
+        AgentRegistrationPlan(
             harness: harness, location: location, removing: removing, payload: payload,
             summary: try summarize(payload.lifecycle),
             loadoutHarnesses: loadoutHarnesses

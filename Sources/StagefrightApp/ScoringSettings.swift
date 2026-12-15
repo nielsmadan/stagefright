@@ -1,6 +1,6 @@
 import Camlock
-import SwiftUI
 import StagefrightCore
+import SwiftUI
 
 struct ScoringSettings: View {
     let controller: ScoringController
@@ -14,9 +14,11 @@ struct ScoringSettings: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Review with OpenRouter")
                         .font(.title3.weight(.semibold))
-                    Text("When enabled, assessments send the executable, arguments, working directory and caller’s reason to OpenRouter. Binding tokens are not included.")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "When enabled, assessments send the executable, arguments, working directory and caller’s reason to OpenRouter. Binding tokens are not included."
+                    )
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     Form {
                         TextField("Automatic decision model", text: $draft.automaticModel, prompt: Text("Decision-capable model ID"))
                         readiness(.automatic)
@@ -51,7 +53,8 @@ struct ScoringSettings: View {
                     Text("Leave either model blank to turn that assessment off.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if let error = error ?? (draft.source == .appKey ? controller.credentialError : nil) ?? controller.settingsLoadError ?? controller.error {
+                    if let error = error ?? (draft.source == .appKey ? controller.credentialError : nil) ?? controller
+                        .settingsLoadError ?? controller.error {
                         Text(error).font(.caption).foregroundStyle(.red)
                     }
                 }
@@ -89,7 +92,8 @@ struct ScoringSettings: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityLabel((kind == .automatic ? "Automatic model: " : "Second opinion model: ") + (changed ? "Unsaved changes. " : "") + status)
+            .accessibilityLabel((kind == .automatic ? "Automatic model: " : "Second opinion model: ") +
+                (changed ? "Unsaved changes. " : "") + status)
     }
 
     private func changeKey(_ action: @escaping @MainActor () async throws -> Void) {

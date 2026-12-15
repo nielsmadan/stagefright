@@ -6,7 +6,7 @@ public enum StagefrightCommand {
         argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
     ) -> Int32 {
         var arguments: [String] = []
-        for index in 1..<max(1, Int(argc)) {
+        for index in 1 ..< max(1, Int(argc)) {
             guard let argument = argv[index], let value = String(validatingCString: argument) else {
                 try? writeLine("stagefright: Argument \(index) is not valid UTF-8.", to: .standardError)
                 return 2
@@ -90,7 +90,17 @@ public enum StagefrightCommand {
 enum Command: Equatable {
     case help
     case receipt
-    case submit(binding: String?, command: String?, arguments: [String], directory: String, reason: String, receipt: String?, grantMode: GrantMode? = nil, grantHandle: String? = nil, grantKey: String? = nil)
+    case submit(
+        binding: String?,
+        command: String?,
+        arguments: [String],
+        directory: String,
+        reason: String,
+        receipt: String?,
+        grantMode: GrantMode? = nil,
+        grantHandle: String? = nil,
+        grantKey: String? = nil
+    )
     case result(String)
     case mcp(keyFile: String?)
 
@@ -110,7 +120,8 @@ enum Command: Equatable {
             var remaining = options
             var values: [String: String] = [:]
             while let flag = remaining.popFirst(), flag != "--" {
-                guard ["--binding", "--command", "--reason", "--directory", "--receipt", "--request-grant", "--grant-handle", "--grant-key"].contains(flag) else {
+                guard ["--binding", "--command", "--reason", "--directory", "--receipt", "--request-grant", "--grant-handle", "--grant-key"]
+                    .contains(flag) else {
                     throw Usage("Use -- before command arguments.")
                 }
                 guard values[flag] == nil, let value = remaining.popFirst() else {
@@ -122,8 +133,10 @@ enum Command: Equatable {
                 throw Usage("Submit requires --reason and at least one of --binding and --command.")
             }
             self = .submit(
-                binding: values["--binding"], command: values["--command"], arguments: Array(remaining), directory: values["--directory"] ?? workingDirectory,
-                reason: reason, receipt: values["--receipt"], grantMode: try values["--request-grant"].map(GrantMode.init), grantHandle: values["--grant-handle"], grantKey: values["--grant-key"]
+                binding: values["--binding"], command: values["--command"], arguments: Array(remaining),
+                directory: values["--directory"] ?? workingDirectory,
+                reason: reason, receipt: values["--receipt"], grantMode: try values["--request-grant"].map(GrantMode.init),
+                grantHandle: values["--grant-handle"], grantKey: values["--grant-key"]
             )
         case "receipt" where options.isEmpty:
             self = .receipt
@@ -144,7 +157,7 @@ enum Command: Equatable {
 private struct Usage: LocalizedError {
     let errorDescription: String?
 
-    init(_ message: String) { errorDescription = message }
+    init(_ message: String) { self.errorDescription = message }
 }
 
 private func writeLine(_ value: String, to handle: FileHandle) throws {

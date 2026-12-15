@@ -65,7 +65,7 @@ struct OpenRouterKeychain: ScoringCredentials {
     static func validate(_ key: String) throws -> String {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= 4096,
-              trimmed.utf8.allSatisfy({ (33...126).contains($0) }) else {
+              trimmed.utf8.allSatisfy({ (33 ... 126).contains($0) }) else {
             throw ScoringConfigurationError.invalidKey
         }
         return trimmed
@@ -88,11 +88,12 @@ final class EphemeralScoringCredentials: ScoringCredentials {
         let validated = try OpenRouterKeychain.validate(key)
         self.key.withLock { $0 = validated }
     }
+
     func remove() { key.withLock { $0 = nil } }
 }
 
 struct DisabledScoringTransport: HTTPTransport {
-    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+    func send(_: HTTPRequest) async throws -> HTTPResponse {
         throw CamlockError(.networkError)
     }
 }

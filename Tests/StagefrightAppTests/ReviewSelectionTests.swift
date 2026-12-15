@@ -1,6 +1,6 @@
 import Foundation
-import Testing
 @testable import StagefrightApp
+import Testing
 
 @Test func selectedRequestAndReviewVisibilitySurviveScoringReorder() throws {
     let a = UUID(), b = UUID(), c = UUID()
@@ -69,7 +69,10 @@ import Testing
 @Test func commandSummaryPreservesArgumentBoundariesAndMarksOmissions() {
     let arguments = ["", "a b", "a", "b", "\u{202E}", String(repeating: "z", count: 65), "last"]
     let prefix = #""gh" "" "a\x20b" "a" "b" "\u{202E}" "#
-    #expect(ReviewText.command(executable: "/opt/tools/gh", arguments: arguments) == prefix + ReviewText.literal(String(repeating: "z", count: 64)) + "… …")
+    #expect(ReviewText.command(executable: "/opt/tools/gh", arguments: arguments) == prefix + ReviewText.literal(String(
+        repeating: "z",
+        count: 64
+    )) + "… …")
 }
 
 @Test func ruleEditorRequiresAnExplicitGlobalGrantOrAVerifiedSession() {

@@ -55,8 +55,18 @@ import Testing
 
     let changedArgument = try sampleSubmission(arguments: ["e\u{301}"], directory: request.directory, receipt: request.receipt)
     let changedDirectory = try sampleSubmission(arguments: request.arguments, directory: "/tmp/e\u{301}", receipt: request.receipt)
-    let changedReason = try sampleSubmission(arguments: request.arguments, directory: request.directory, reason: "Changed", receipt: request.receipt)
-    let changedOrigin = try sampleSubmission(arguments: request.arguments, directory: request.directory, receipt: request.receipt, codexThreadID: UUID())
+    let changedReason = try sampleSubmission(
+        arguments: request.arguments,
+        directory: request.directory,
+        reason: "Changed",
+        receipt: request.receipt
+    )
+    let changedOrigin = try sampleSubmission(
+        arguments: request.arguments,
+        directory: request.directory,
+        receipt: request.receipt,
+        codexThreadID: UUID()
+    )
     for changed in [changedArgument, changedDirectory, changedReason, changedOrigin] {
         #expect(throws: RequestStoreError.receiptConflict) { try store.submit(changed, workingDirectoryIdentity: sampleDirectoryIdentity) }
     }
@@ -85,7 +95,7 @@ import Testing
 @Test func freshDatabaseOpensSerializeWALAndSchemaBootstrap() throws {
     let fixture = try TestFixture()
     defer { fixture.remove() }
-    let databases = (0..<16).map { fixture.paths.directory.appendingPathComponent("fresh-\($0).sqlite3") }
+    let databases = (0 ..< 16).map { fixture.paths.directory.appendingPathComponent("fresh-\($0).sqlite3") }
     let errors = Mutex<[String]>([])
     for url in databases {
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
@@ -148,7 +158,7 @@ import Testing
     let peer = try fixture.store()
     let submission = try sampleSubmission()
     let ids = try await withThrowingTaskGroup(of: UUID.self, returning: [UUID].self) { group in
-        for attempt in 0..<12 {
+        for attempt in 0 ..< 12 {
             let connection = attempt.isMultiple(of: 2) ? store : peer
             group.addTask { try connection.submit(submission, workingDirectoryIdentity: sampleDirectoryIdentity).id }
         }
@@ -263,7 +273,7 @@ func denialWithoutCommentaryIsTerminalOverResultLookup(reason: String?) throws {
 
     async let one = store.claim(reviewed)
     async let two = peer.claim(reviewed)
-    let claims = try await [one, two].compactMap { $0 }
+    let claims = try await [one, two].compactMap(\.self)
     #expect(claims.count == 1)
     let claim = try #require(claims.first)
     #expect(claim.request.id == request.id)
@@ -394,7 +404,7 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
     defer { fixture.remove() }
     let store = try fixture.store()
     try store.saveBinding(sampleBinding())
-    let ids = try (0..<10).map { _ in
+    let ids = try (0 ..< 10).map { _ in
         try store.submit(sampleSubmission(), workingDirectoryIdentity: sampleDirectoryIdentity).id
     }
     let expected = [ids[1], ids[2]] + Array(ids[4...]) + [ids[0], ids[3]]
@@ -481,7 +491,10 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
         let pending = try store.submit(sampleSubmission(), workingDirectoryIdentity: sampleDirectoryIdentity)
         snapshot = try store.reviewed(pending.id)
         let database = try SQLiteDatabase.open(url: fixture.paths.database) { _ in }
-        try database.execute("DROP INDEX requests_grant_seeds; ALTER TABLE requests DROP COLUMN grant_seed_digest; DROP INDEX requests_grant_attempts; DROP TABLE approval_rules; ALTER TABLE requests DROP COLUMN approval_rule; ALTER TABLE active_bindings DROP COLUMN description; PRAGMA user_version=3;")
+        try database
+            .execute(
+                "DROP INDEX requests_grant_seeds; ALTER TABLE requests DROP COLUMN grant_seed_digest; DROP INDEX requests_grant_attempts; DROP TABLE approval_rules; ALTER TABLE requests DROP COLUMN approval_rule; ALTER TABLE active_bindings DROP COLUMN description; PRAGMA user_version=3;"
+            )
     }
     let store = try fixture.store()
     #expect(try store.bindingPage(after: nil).bindings.map(\.description) == [""])
@@ -501,7 +514,7 @@ private func changedCommandRequiresAnotherReview(edit: ReviewEdit, afterApproval
     defer { fixture.remove() }
     let store = try fixture.store()
     let source = sampleBinding()
-    let ids = (10...29).map { "work-\($0)" }
+    let ids = (10 ... 29).map { "work-\($0)" }
     for id in ids.reversed() {
         let binding = BindingDefinition(id: id, executable: source.executable, executableSHA256: source.executableSHA256,
                                         credential: source.credential)

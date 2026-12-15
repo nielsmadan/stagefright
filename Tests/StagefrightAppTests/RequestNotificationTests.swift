@@ -1,8 +1,8 @@
 import Foundation
+@testable import StagefrightApp
 import StagefrightCore
 import Testing
 import UserNotifications
-@testable import StagefrightApp
 
 @Test @MainActor func onlyNewPendingRequestsNotifyAfterPermissionAndOptIn() async throws {
     let suite = "Stagefright.NotificationTests.\(UUID())"
@@ -47,10 +47,10 @@ import UserNotifications
     var fail = true
     var attempts: [UUID] = []
     let notifications = RequestNotifications(preferences: preferences, authorize: { true }, permission: { status },
-                                            deliver: { id in
-                                                attempts.append(id)
-                                                if fail { throw CocoaError(.fileWriteUnknown) }
-                                            }, withdraw: { _ in }, withdrawAll: {})
+                                             deliver: { id in
+                                                 attempts.append(id)
+                                                 if fail { throw CocoaError(.fileWriteUnknown) }
+                                             }, withdraw: { _ in }, withdrawAll: {})
     await notifications.setEnabled(true)
     status = .denied
     await notifications.receive(.submitted(UUID())) { true }

@@ -76,7 +76,7 @@ final class SQLiteDatabase {
             throw failure
         }
         self.connection = connection
-        try check(sqlite3_busy_timeout(connection, 5_000))
+        try check(sqlite3_busy_timeout(connection, 5000))
         try execute("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;")
     }
 
@@ -152,20 +152,19 @@ final class SQLiteDatabase {
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (index, value) in values.enumerated() {
             let position = Int32(index + 1)
-            let status: Int32
-            switch value {
+            let status: Int32 = switch value {
             case .null:
-                status = sqlite3_bind_null(prepared, position)
+                sqlite3_bind_null(prepared, position)
             case .integer(let value):
-                status = sqlite3_bind_int64(prepared, position, value)
+                sqlite3_bind_int64(prepared, position, value)
             case .real(let value):
-                status = sqlite3_bind_double(prepared, position, value)
+                sqlite3_bind_double(prepared, position, value)
             case .text(let value):
-                status = value.withCString {
+                value.withCString {
                     sqlite3_bind_text(prepared, position, $0, Int32(value.utf8.count), transient)
                 }
             case .blob(let value):
-                status = value.withUnsafeBytes {
+                value.withUnsafeBytes {
                     sqlite3_bind_blob(prepared, position, $0.baseAddress, Int32($0.count), transient)
                 }
             }

@@ -1,8 +1,8 @@
 import Foundation
+@testable import StagefrightClient
 import StagefrightCore
 import Synchronization
 import Testing
-@testable import StagefrightClient
 
 private let rejectingCommands: @Sendable (String) throws -> PinnedExecutable = { _ in throw RequestStoreError.commandNotExecutable }
 
@@ -133,7 +133,7 @@ func mcpLineFramingRejectsAmbiguousJSONAndResynchronizes() throws {
         """
     let post = "{\"jsonrpc\":\"2.0\",\"id\":\"after\",\"method\":\"ping\"}\r\n"
         + "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}"
-    let contents = Data(pre.utf8) + Data([0xff, 10]) + Data(repeating: 32, count: MCPServer.maximumLineBytes + 1)
+    let contents = Data(pre.utf8) + Data([0xFF, 10]) + Data(repeating: 32, count: MCPServer.maximumLineBytes + 1)
         + Data([10]) + Data(post.utf8)
     try contents.write(to: input)
     try Data().write(to: output)

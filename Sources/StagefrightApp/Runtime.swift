@@ -56,7 +56,7 @@ final class StagefrightRuntime: Sendable {
             store: store, onAutoApproval: broker.scheduleApproved, inspectExecutable: CredentialBroker.inspectExecutable,
             inspectDirectory: CredentialBroker.inspectDirectory
         )
-        socket = try UnixSocketServer(socketURL: paths.socket, beforeServing: {
+        self.socket = try UnixSocketServer(socketURL: paths.socket, beforeServing: {
             try store.recoverInterruptedExecutions()
             try store.recoverInterruptedCodexNotices()
         }) { service.handle($0) }
@@ -65,7 +65,7 @@ final class StagefrightRuntime: Sendable {
         )
         let worker = CodexNoticeDeliveryWorker(store: store, send: queue.send)
         self.noticeSignals = noticeSignals
-        noticeDelivery = Task.detached(priority: .utility) { await worker.run(signals: notices) }
+        self.noticeDelivery = Task.detached(priority: .utility) { await worker.run(signals: notices) }
         noticeSignals.yield(())
         self.paths = paths
         self.store = store

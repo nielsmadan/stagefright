@@ -1,7 +1,7 @@
 import Foundation
+@testable import StagefrightCore
 import Synchronization
 import Testing
-@testable import StagefrightCore
 
 private final class FixtureRuleAuthority: ApprovalRuleAuthority {
     private let entries = Mutex<[UUID: Data]>([:])
@@ -55,7 +55,7 @@ private extension RequestStore {
     }
     #expect(try reopened.admit(sampleSubmission(arguments: argv), workingDirectoryIdentity: .init(device: 16, inode: 24)).state == .pending)
     #expect(try reopened.admit(sampleSubmission(arguments: argv), workingDirectoryIdentity: sampleDirectoryIdentity,
-                                effectiveDirectory: "/other").state == .pending)
+                               effectiveDirectory: "/other").state == .pending)
     try reopened.revokeRule(rule)
     #expect(try reopened.request(matching.id)?.state == .pending)
     let awaitingReview = try reopened.reviewed(matching.id)
@@ -75,8 +75,8 @@ private extension RequestStore {
     let key = try RequestReceipt.generate()
     func submit(_ thread: UUID?, _ key: String?, _ argv: [String] = ["pr", "view", "12"]) throws -> RequestResult {
         try store.admit(SubmitRequest(binding: "demo", arguments: argv, directory: "/tmp", reason: "Test",
-                                       receipt: RequestReceipt.generate(), codexThreadID: thread, sessionKey: key),
-                         workingDirectoryIdentity: sampleDirectoryIdentity)
+                                      receipt: RequestReceipt.generate(), codexThreadID: thread, sessionKey: key),
+                        workingDirectoryIdentity: sampleDirectoryIdentity)
     }
     let source = try submit(thread, key)
     try store.saveRule(for: store.reviewed(source.id), regex: #"true pr view [0-9]+"#, thisSession: true)
@@ -244,7 +244,7 @@ private func grantSubmission(_ mode: GrantMode?, handle: String, arguments: [Str
 @Test func timedGrantExpiresBeforeQueuedLaunchAndSurvivesEarlierSuccess() throws {
     let fixture = try TestFixture()
     defer { fixture.remove() }
-    let now = Mutex(Date(timeIntervalSince1970: 1_000))
+    let now = Mutex(Date(timeIntervalSince1970: 1000))
     let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: FixtureRuleAuthority(), clock: { now.withLock { $0 } })
     try store.saveBinding(sampleBinding())
     let handle = try RequestReceipt.generate()

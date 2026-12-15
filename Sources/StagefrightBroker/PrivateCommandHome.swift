@@ -38,8 +38,8 @@ struct PrivateCommandHome {
             throw error
         }
         self.path = path
-        device = metadata.st_dev
-        inode = metadata.st_ino
+        self.device = metadata.st_dev
+        self.inode = metadata.st_ino
     }
 
     func remove() {

@@ -74,7 +74,7 @@ public final class UnixSocketServer: Sendable {
         beforeServing: @Sendable () throws -> Void = {},
         handler: @escaping @Sendable (IPCRequest) -> IPCResponse
     ) throws {
-        guard (1...32).contains(maxConnections) else { throw SocketTransportError.invalidConfiguration }
+        guard (1 ... 32).contains(maxConnections) else { throw SocketTransportError.invalidConfiguration }
         _ = try SocketDeadline(timeout: timeout)
         let listener = try Listener(socketURL: socketURL, backlog: maxConnections)
         do {
@@ -92,7 +92,7 @@ public final class UnixSocketServer: Sendable {
         stopped.enter()
         let source = DispatchSource.makeReadSource(fileDescriptor: listener.descriptor, queue: queue)
         source.setEventHandler {
-            for _ in 0..<maxConnections {
+            for _ in 0 ..< maxConnections {
                 let descriptor = accept(listener.descriptor, nil, nil)
                 guard descriptor >= 0 else { return }
                 guard slots.wait(timeout: .now()) == .success else {
@@ -331,7 +331,7 @@ private struct SocketDeadline {
         guard timeout.isFinite, timeout > 0, timeout <= 120 else {
             throw SocketTransportError.invalidConfiguration
         }
-        end = DispatchTime.now().uptimeNanoseconds + UInt64((timeout * 1_000_000_000).rounded(.up))
+        self.end = DispatchTime.now().uptimeNanoseconds + UInt64((timeout * 1_000_000_000).rounded(.up))
     }
 
     func wait(for events: Int32, on descriptor: Int32) throws {
@@ -350,7 +350,7 @@ private struct SocketDeadline {
 }
 
 private func checkSize(_ size: Int, maximum: Int) throws {
-    guard (1...maximum).contains(size) else { throw SocketTransportError.invalidFrameSize(size) }
+    guard (1 ... maximum).contains(size) else { throw SocketTransportError.invalidFrameSize(size) }
 }
 
 private func readFrame(from descriptor: Int32, maximum: Int, deadline: SocketDeadline) throws -> Data {
@@ -373,7 +373,7 @@ private func readBytes(_ count: Int, from descriptor: Int32, deadline: SocketDea
             }
             if size == 0 { throw SocketTransportError.disconnected }
             let code = errno
-            if code != EINTR && code != EAGAIN && code != EWOULDBLOCK {
+            if code != EINTR, code != EAGAIN, code != EWOULDBLOCK {
                 throw SocketTransportError.systemCall("recv", code)
             }
         }
@@ -402,7 +402,7 @@ private func writeBytes(
         }
         if size == 0 { throw SocketTransportError.disconnected }
         let code = errno
-        if code != EINTR && code != EAGAIN && code != EWOULDBLOCK {
+        if code != EINTR, code != EAGAIN, code != EWOULDBLOCK {
             throw SocketTransportError.systemCall("send", code)
         }
     }

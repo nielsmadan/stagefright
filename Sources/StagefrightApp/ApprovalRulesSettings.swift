@@ -16,8 +16,8 @@ struct RuleEditorDraft {
 
     init(command: String, hasSession: Bool) {
         self.command = command
-        pattern = NSRegularExpression.escapedPattern(for: command)
-        scope = hasSession ? .session : nil
+        self.pattern = NSRegularExpression.escapedPattern(for: command)
+        self.scope = hasSession ? .session : nil
     }
 
     enum Match: Equatable {
@@ -97,7 +97,10 @@ struct ApprovalRuleEditor: View {
                         case .misses: Text("Doesn’t match the reviewed command.").foregroundStyle(.secondary)
                         case .invalid(let message): Text(message).foregroundStyle(.red)
                         }
-                        Text("Spaces separate arguments. A space inside an argument appears as \\x20. A wildcard can span several arguments.").font(.caption)
+                        Text(
+                            "Spaces separate arguments. A space inside an argument appears as \\x20. A wildcard can span several arguments."
+                        )
+                        .font(.caption)
                         Text("Test other arguments (optional)").font(.callout)
                         Text("Enter a JSON array with one string per argument. Use [] for no arguments.").font(.caption)
                         TextField("Example arguments", text: $draft.example, prompt: Text(#"["--version"]"#))
@@ -120,7 +123,10 @@ struct ApprovalRuleEditor: View {
                     LabeledContent("Binding", value: "\(request.binding.id) · revision \(request.binding.revision)")
                     LabeledContent("Executable", value: ReviewText.literal(request.executable.path))
                     if request.origin.isAgentChosen {
-                        Label("The agent chose this executable. Each match gives it the binding’s credential.", systemImage: "exclamationmark.triangle")
+                        Label(
+                            "The agent chose this executable. Each match gives it the binding’s credential.",
+                            systemImage: "exclamationmark.triangle"
+                        )
                     }
                     LabeledContent("Directory", value: ReviewText.literal(request.effectiveDirectory ?? request.directory))
                     if let error { Text(error).foregroundStyle(.red) }
@@ -160,18 +166,24 @@ private struct SessionSetupHelp: View {
             Text("Pair a Codex session").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Choose an existing directory on the MCP host that the agent’s shell and other callers cannot read. Owner-only permissions still allow unrestricted processes running as your login user to read the key. If the host can isolate the directory, substitute its path below and run this in your own terminal.")
+                    Text(
+                        "Choose an existing directory on the MCP host that the agent’s shell and other callers cannot read. Owner-only permissions still allow unrestricted processes running as your login user to read the key. If the host can isolate the directory, substitute its path below and run this in your own terminal."
+                    )
                     Text(verbatim: """
                         key_dir='/absolute/path/to/your/private/directory'
                         key_file="$(mktemp "$key_dir/session.XXXXXXXX")" &&
                           /usr/bin/openssl rand -hex 32 > "$key_file"
                         """).font(.callout.monospaced())
-                    Text("With Stagefright registered in Codex, resume the thread using that file. Replace THREAD_ID with the UUID of your thread.")
+                    Text(
+                        "With Stagefright registered in Codex, resume the thread using that file. Replace THREAD_ID with the UUID of your thread."
+                    )
                     Text(verbatim: #"""
                         mcp_args="mcp_servers.stagefright.args=[\"mcp\",\"--session-key-file\",\"$key_file\"]"
                         codex -c "$mcp_args" resume THREAD_ID
                         """#).font(.callout.monospaced())
-                    Text("Submit a fresh request from the resumed thread. Choose This session, check its UUID, and select the same key file to verify it. Keep the file for future resumes.")
+                    Text(
+                        "Submit a fresh request from the resumed thread. Choose This session, check its UUID, and select the same key file to verify it. Keep the file for future resumes."
+                    )
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
@@ -195,7 +207,10 @@ struct ApprovalRuleSummary: View {
             Text(verbatim: rule.pattern).font(.body.monospaced().weight(.semibold)).lineLimit(compact ? 2 : nil)
             if let grant = rule.temporary {
                 if let expiry = grant.expiresAt {
-                    Text((expiry <= Date() ? "Grant expired " : "Grant holder · expires ") + expiry.formatted(date: .abbreviated, time: .standard))
+                    Text((expiry <= Date() ? "Grant expired " : "Grant holder · expires ") + expiry.formatted(
+                        date: .abbreviated,
+                        time: .standard
+                    ))
                 } else {
                     Text("Grant holder · until success")
                 }
@@ -259,13 +274,13 @@ struct ApprovalRulesSettings: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }.onAppear { model.refreshRules() }
-        .task(id: model.rules.compactMap { $0.temporary?.expiresAt }) {
-            let dates = model.rules.compactMap { $0.temporary?.expiresAt }.sorted()
-            for expiry in dates where expiry > Date() {
-                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
-                catch { return }
-                model.refreshRules()
+            .task(id: model.rules.compactMap { $0.temporary?.expiresAt }) {
+                let dates = model.rules.compactMap { $0.temporary?.expiresAt }.sorted()
+                for expiry in dates where expiry > Date() {
+                    do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                    catch { return }
+                    model.refreshRules()
+                }
             }
-        }
     }
 }

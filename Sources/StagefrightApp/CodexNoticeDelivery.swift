@@ -42,9 +42,9 @@ struct CodexQueue: Sendable {
     init(environment: [String: String], accountHome: String, timeout: Duration = .seconds(5)) {
         let local = URL(fileURLWithPath: accountHome, isDirectory: true).appendingPathComponent(".local/bin").path
         let selected = environment["PATH"]?.split(separator: ":").map(String.init) ?? []
-        searchDirectories = [local] + selected.filter(CodexRoutingEnvironment.isAbsolutePath) + Self.defaultPath
-        trustedEnvironment = CodexRoutingEnvironment.configured(environment: environment, accountHome: accountHome)
-        temporaryDirectory = environment["TMPDIR"].flatMap { CodexRoutingEnvironment.isAbsolutePath($0) ? $0 : nil }
+        self.searchDirectories = [local] + selected.filter(CodexRoutingEnvironment.isAbsolutePath) + Self.defaultPath
+        self.trustedEnvironment = CodexRoutingEnvironment.configured(environment: environment, accountHome: accountHome)
+        self.temporaryDirectory = environment["TMPDIR"].flatMap { CodexRoutingEnvironment.isAbsolutePath($0) ? $0 : nil }
         self.timeout = timeout
     }
 
@@ -97,11 +97,10 @@ struct CodexQueue: Sendable {
         guard posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
               posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0,
               posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0 else { return nil }
-        let changeDirectory: Int32
-        if #available(macOS 26, *) {
-            changeDirectory = posix_spawn_file_actions_addchdir(&actions, directory)
+        let changeDirectory: Int32 = if #available(macOS 26, *) {
+            posix_spawn_file_actions_addchdir(&actions, directory)
         } else {
-            changeDirectory = posix_spawn_file_actions_addchdir_np(&actions, directory)
+            posix_spawn_file_actions_addchdir_np(&actions, directory)
         }
         guard changeDirectory == 0 else { return nil }
 
@@ -112,7 +111,7 @@ struct CodexQueue: Sendable {
         sigemptyset(&signals)
         guard posix_spawnattr_setsigmask(&attributes, &signals) == 0,
               posix_spawnattr_setflags(
-                &attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK)
+                  &attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK)
               ) == 0 else { return nil }
 
         var arguments = argv.map { strdup($0) } + [nil]

@@ -1,7 +1,7 @@
 import Foundation
+@testable import StagefrightApp
 import StagefrightCore
 import Testing
-@testable import StagefrightApp
 
 @Test
 func flyrailDirectRegistrationPreservesForeignCodexConfiguration() throws {
@@ -239,7 +239,7 @@ func rejectedSharedPreviewClearsOnlyTentativeLocators(hasInstallation: Bool) thr
 
     for harness in AgentHarness.allCases {
         let status = try registration.options(for: harness).status
-        if hasInstallation && harness == .codex {
+        if hasInstallation, harness == .codex {
             #expect(status?.destination == destination)
             #expect(status?.isCurrent == true)
         } else {
@@ -256,9 +256,9 @@ struct RegistrationFixture {
     let paths: StagefrightPaths
 
     init() throws {
-        root = URL(fileURLWithPath: "/private/tmp/sf-reg-\(UUID())", isDirectory: true)
-        helper = root.appendingPathComponent("Stagefright Test.app/Contents/Helpers/stagefright")
-        paths = StagefrightPaths(directory: root.appendingPathComponent("state", isDirectory: true))
+        self.root = URL(fileURLWithPath: "/private/tmp/sf-reg-\(UUID())", isDirectory: true)
+        self.helper = root.appendingPathComponent("Stagefright Test.app/Contents/Helpers/stagefright")
+        self.paths = StagefrightPaths(directory: root.appendingPathComponent("state", isDirectory: true))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         try paths.prepare()
         try FileManager.default.createDirectory(at: root.appendingPathComponent("home"), withIntermediateDirectories: false)

@@ -1,9 +1,9 @@
 import Camlock
 import Foundation
+@testable import StagefrightApp
 import StagefrightCore
 import Synchronization
 import Testing
-@testable import StagefrightApp
 
 @Test func anUneditedDenialPrefillFollowsNewSuggestionsUntilTheReviewerTypes() {
     var editor = DenialReasonEditor("Initial suggestion")
@@ -58,11 +58,11 @@ func automaticScoringStartsBacklogInStableOrderAndFinishesInReverse() async thro
     try FileManager.default.createDirectory(at: physical, withIntermediateDirectories: false)
     try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: physical)
     let existing = ScoreCompletion.scored(RequestScore(risk: .low, recommendation: .approve))
-    let ids = try (1...10).map { place in
+    let ids = try (1 ... 10).map { place in
         let request = try fixture.submit(
             "request-\(place)", command: place == 4 ? "/bin/cat" : nil, directory: place == 1 ? alias.path : nil
         ).result.id
-        if place != 1 && place != 4 {
+        if place != 1, place != 4 {
             let revision = try #require(try runtime.store.beginScore(request, kind: .automatic, model: "fixture/decision"))
             #expect(try runtime.store.finishScore(request, revision: revision, kind: .automatic, with: existing))
         }
@@ -166,7 +166,10 @@ func secondOpinionRunsViaPresentedReviewAndPrefillsAnEditableDenial() async thro
     review.score(presentation)
     review.receive(try #require(await events.next()))
     let retry = try await transport.request(model: "fixture/opinion", argument: "inspect")
-    let valid = try opinion(#"{"risk":"high","recommendation":"deny","rationale":"The command reaches beyond the stated scope.","denialReason":"Please narrow the request."}"#)
+    let valid =
+        try opinion(
+            #"{"risk":"high","recommendation":"deny","rationale":"The command reaches beyond the stated scope.","denialReason":"Please narrow the request."}"#
+        )
     try await transport.complete(retry, response: valid)
     review.receive(try #require(await events.next()))
     #expect(review.selected?.score.assessment?.rationale == "The command reaches beyond the stated scope.")
@@ -378,7 +381,7 @@ private final class ObservedScoringCredentials: ScoringCredentials {
         return "synthetic-app-key"
     }
 
-    func save(_ key: String) {
+    func save(_: String) {
         calls.withLock { $0.append(.save(main: Thread.isMainThread)) }
     }
 

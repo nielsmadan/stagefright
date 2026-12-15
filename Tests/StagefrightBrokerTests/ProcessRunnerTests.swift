@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
+@testable import StagefrightBroker
 import StagefrightCore
 import Testing
-@testable import StagefrightBroker
 
 @Test func directLaunchPreservesExactArgumentsAndProvidesEOFOnStdin() async throws {
     let fixture = try BrokerFixture()
@@ -84,7 +84,7 @@ import Testing
         """#))
 
     var homes: Set<String> = []
-    for _ in 0..<2 {
+    for _ in 0 ..< 2 {
         let (request, _) = try fixture.submit(arguments: [outside.path], directory: project.path)
         let result = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(request.id)))
         let captured = try execution(from: result)

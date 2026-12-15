@@ -15,7 +15,13 @@ import Testing
     #expect(attributes.st_mode & 0o777 == 0o700)
 }
 
-@Test(arguments: ["requests.sqlite3", "requests.sqlite3-wal", "requests.sqlite3-shm", "requests.sqlite3.bootstrap.lock", "control.sock.lock"])
+@Test(arguments: [
+    "requests.sqlite3",
+    "requests.sqlite3-wal",
+    "requests.sqlite3-shm",
+    "requests.sqlite3.bootstrap.lock",
+    "control.sock.lock",
+])
 func stateFilesRejectInheritedACLGrantsEvenWithOwnerOnlyMode(filename: String) throws {
     let fixture = try TestFixture()
     defer { fixture.remove() }

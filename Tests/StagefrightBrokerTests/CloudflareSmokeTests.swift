@@ -1,10 +1,10 @@
 import Darwin
 import Foundation
 import Network
+@testable import StagefrightBroker
 import StagefrightCore
 import Synchronization
 import Testing
-@testable import StagefrightBroker
 
 @Test(.enabled(if: installedCFPath != nil, "Requires the installed cf 1.0.0-rc.1 release."))
 func realCloudflareClientUsesItsApprovedTokenAgainstLoopback() async throws {
@@ -45,7 +45,7 @@ private var installedCFPath: String? {
     let configured = getenv("STAGEFRIGHT_CF_1_RC1").map { String(cString: $0) }
     let mise = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/share/mise/installs/npm-cf/1.0.0-rc.1/node_modules/.bin/cf").path
-    return [configured, mise].compactMap { $0 }.first { $0.hasPrefix("/") && access($0, X_OK) == 0 }
+    return [configured, mise].compactMap(\.self).first { $0.hasPrefix("/") && access($0, X_OK) == 0 }
 }
 
 private final class CloudflareStub: Sendable {
@@ -59,7 +59,7 @@ private final class CloudflareStub: Sendable {
     init() throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        listener = try NWListener(using: parameters)
+        self.listener = try NWListener(using: parameters)
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { state in
             switch state {

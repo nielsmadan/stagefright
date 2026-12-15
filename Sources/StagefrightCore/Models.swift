@@ -26,7 +26,7 @@ public enum RequestReceipt {
 
     public static func isValid(_ receipt: String) -> Bool {
         receipt.utf8.count == 64 && receipt.utf8.allSatisfy {
-            (48...57).contains($0) || (97...102).contains($0)
+            (48 ... 57).contains($0) || (97 ... 102).contains($0)
         }
     }
 
@@ -111,11 +111,11 @@ public struct BindingDefinition: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        id = try fields.decode(String.self, forKey: .id)
-        executable = try fields.decode(String.self, forKey: .executable)
-        executableSHA256 = try fields.decode(String.self, forKey: .executableSHA256)
-        credential = try fields.decode(CredentialBinding.self, forKey: .credential)
-        attachedExecutables = try fields.decodeIfPresent([PinnedExecutable].self, forKey: .attachedExecutables) ?? []
+        self.id = try fields.decode(String.self, forKey: .id)
+        self.executable = try fields.decode(String.self, forKey: .executable)
+        self.executableSHA256 = try fields.decode(String.self, forKey: .executableSHA256)
+        self.credential = try fields.decode(CredentialBinding.self, forKey: .credential)
+        self.attachedExecutables = try fields.decodeIfPresent([PinnedExecutable].self, forKey: .attachedExecutables) ?? []
     }
 
     public var primaryExecutable: PinnedExecutable {
@@ -144,11 +144,6 @@ public struct BindingVersion: Codable, Equatable, Identifiable, Sendable {
     public let definition: BindingDefinition
     public let revision: Int
     public var id: String { definition.id }
-
-    init(definition: BindingDefinition, revision: Int) {
-        self.definition = definition
-        self.revision = revision
-    }
 }
 
 public struct ConfiguredBinding: Identifiable, Sendable {
@@ -172,10 +167,10 @@ public struct BindingSummary: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        binding = try fields.decode(String.self, forKey: .binding)
-        command = try fields.decode(String.self, forKey: .command)
-        attachedCommands = try fields.decodeIfPresent([String].self, forKey: .attachedCommands) ?? []
-        description = try fields.decode(String.self, forKey: .description)
+        self.binding = try fields.decode(String.self, forKey: .binding)
+        self.command = try fields.decode(String.self, forKey: .command)
+        self.attachedCommands = try fields.decodeIfPresent([String].self, forKey: .attachedCommands) ?? []
+        self.description = try fields.decode(String.self, forKey: .description)
     }
 }
 
@@ -309,9 +304,9 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
     public let workingDirectoryIdentity: WorkingDirectoryIdentity
     public let submittedAt: Date
 
-    public internal(set) var grantMode: GrantMode? = nil
-    package var grantHandleDigest: Data? = nil
-    public internal(set) var approvalSession: ApprovalSession? = nil
+    public internal(set) var grantMode: GrantMode?
+    package var grantHandleDigest: Data?
+    public internal(set) var approvalSession: ApprovalSession?
 
     public var distinctSubmittedDirectory: String? {
         effectiveDirectory?.utf8.elementsEqual(directory.utf8) == true ? nil : directory
@@ -478,7 +473,7 @@ public struct RequestRecord: Equatable, Identifiable, Sendable {
     public let score: ScoreState
     public let automaticScore: ScoreState
 
-    public internal(set) var approvalRuleID: UUID? = nil
+    public internal(set) var approvalRuleID: UUID?
 
     public var id: UUID { request.id }
     public var result: RequestResult {

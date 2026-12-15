@@ -9,9 +9,9 @@ struct OutputCapture {
     private(set) var truncated = false
 
     init(token: String) {
-        secret = Array(token.utf8)
-        fallback = Self.prefixLengths(secret)
-        replacement = Array(Self.marker(for: secret, scalars: token.unicodeScalars).utf8)
+        self.secret = Array(token.utf8)
+        self.fallback = Self.prefixLengths(secret)
+        self.replacement = Array(Self.marker(for: secret, scalars: token.unicodeScalars).utf8)
     }
 
     mutating func append(_ bytes: UnsafeBufferPointer<UInt8>) {
@@ -80,10 +80,10 @@ struct OutputCapture {
         let label = "[REDACTED]"
         let bytes = label.utf8
         guard secret.contains(UInt8(ascii: "[")) || secret.contains(UInt8(ascii: "]"))
-              || bytes.indices.contains(where: { bytes[$0...].starts(with: secret) }) else { return label }
+            || bytes.indices.contains(where: { bytes[$0...].starts(with: secret) }) else { return label }
         let characters = Set(scalars)
         let separator = "■◆✱".unicodeScalars.first { !characters.contains($0) }
-            ?? (0xE000...0xF8FF).lazy.compactMap(Unicode.Scalar.init).first { !characters.contains($0) }
+            ?? (0xE000 ... 0xF8FF).lazy.compactMap(Unicode.Scalar.init).first { !characters.contains($0) }
         return separator.map(String.init) ?? "\u{0}"
     }
 }

@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
+@testable import StagefrightApp
 import StagefrightCore
 import Testing
-@testable import StagefrightApp
 
 #if DEBUG
 @Test(.timeLimit(.minutes(1)))

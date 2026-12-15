@@ -160,7 +160,7 @@ struct AgentSettings: View {
         error = nil
         Task {
             do {
-                finish(try await Task.detached(priority: .userInitiated, operation: operation).value)
+                await finish(try Task.detached(priority: .userInitiated, operation: operation).value)
             } catch {
                 self.error = error.localizedDescription
             }

@@ -75,7 +75,7 @@ enum ReviewText {
             case 0x20: "\\x20"
             case 0x22: "\\\""
             case 0x5C: "\\\\"
-            case 0x21...0x7E: String(scalar)
+            case 0x21 ... 0x7E: String(scalar)
             default: escape(scalar)
             }
         }.joined()

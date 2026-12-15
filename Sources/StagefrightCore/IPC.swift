@@ -13,7 +13,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
         switch try fields.decode(String.self, forKey: "method") {
         case "submit":
             try checkFields(fields, allowed: ["version", "method", "binding", "command", "arguments", "directory",
-                                              "reason", "receipt", "codexThreadId", "codexEnvironment", "sessionKey", "grantMode", "grantHandle"])
+                                              "reason", "receipt", "codexThreadId", "codexEnvironment", "sessionKey", "grantMode",
+                                              "grantHandle"])
             if fields.contains("codexEnvironment"), try !fields.decodeNil(forKey: "codexEnvironment") {
                 let context = try fields.nestedContainer(keyedBy: IPCKey.self, forKey: "codexEnvironment")
                 try checkFields(context, allowed: ["home", "codexHome"])
@@ -135,14 +136,13 @@ public struct RequestService: Sendable {
                 return .success(try store.result(receipt: receipt))
             }
         } catch let error as RequestStoreError {
-            let code: IPCFailure.Code
-            switch error {
-            case .invalidRequest, .invalidReceipt, .commandNotExecutable: code = .invalidRequest
-            case .unknownBinding, .noBindingForCommand: code = .unknownBinding
-            case .ambiguousBinding: code = .ambiguousBinding
-            case .receiptConflict: code = .receiptConflict
-            case .requestNotFound: code = .requestNotFound
-            default: code = .internalError
+            let code: IPCFailure.Code = switch error {
+            case .invalidRequest, .invalidReceipt, .commandNotExecutable: .invalidRequest
+            case .unknownBinding, .noBindingForCommand: .unknownBinding
+            case .ambiguousBinding: .ambiguousBinding
+            case .receiptConflict: .receiptConflict
+            case .requestNotFound: .requestNotFound
+            default: .internalError
             }
             if code != .internalError {
                 return .failure(IPCFailure(code: code, message: error.localizedDescription))
@@ -181,7 +181,7 @@ private struct IPCKey: CodingKey, ExpressibleByStringLiteral {
     var intValue: Int? { nil }
 
     init(stringValue: String) { self.stringValue = stringValue }
-    init?(intValue: Int) { nil }
+    init?(intValue _: Int) { nil }
     init(stringLiteral value: String) { self.init(stringValue: value) }
 }
 

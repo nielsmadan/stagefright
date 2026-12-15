@@ -38,14 +38,14 @@ struct MCPServer {
             }
             var start = 0
             while start < count {
-                let newline = buffer[start..<count].firstIndex(of: 10)
+                let newline = buffer[start ..< count].firstIndex(of: 10)
                 let end = newline ?? count
                 if !oversized {
                     if line.count + end - start > Self.maximumLineBytes {
                         line.removeAll(keepingCapacity: true)
                         oversized = true
                     } else {
-                        line.append(contentsOf: buffer[start..<end])
+                        line.append(contentsOf: buffer[start ..< end])
                     }
                 }
                 guard newline != nil else { break }
@@ -149,7 +149,10 @@ struct MCPServer {
             }
             reply = client.listBindings(after: arguments["cursor"] as? String)
         case "submit":
-            guard only(supplied, keys: ["binding", "command", "arguments", "directory", "reason", "receipt", "requestGrant", "grantHandle", "grantKey"]),
+            guard only(
+                      supplied,
+                      keys: ["binding", "command", "arguments", "directory", "reason", "receipt", "requestGrant", "grantHandle", "grantKey"]
+                  ),
                   arguments["binding"] == nil || arguments["binding"] is String,
                   arguments["command"] == nil || arguments["command"] is String,
                   arguments["binding"] != nil || arguments["command"] != nil,
@@ -231,9 +234,18 @@ struct MCPServer {
                     ],
                     "directory": ["type": "string", "pattern": "^/", "description": "Absolute working directory."],
                     "reason": ["type": "string", "minLength": 1],
-                    "requestGrant": ["type": "string", "description": "Ask the reviewer to authorize this exact command until-success or for a duration such as 5m or 6h. Keep the returned grantHandle private."],
-                    "grantKey": ["type": "string", "description": "Optional independent preallocated secret for requestGrant. Supply the original secret and receipt to replay a grant request."],
-                    "grantHandle": ["type": "string", "description": "Reuse an approved temporary grant for a new attempt with a fresh receipt. Omit requestGrant."],
+                    "requestGrant": [
+                        "type": "string",
+                        "description": "Ask the reviewer to authorize this exact command until-success or for a duration such as 5m or 6h. Keep the returned grantHandle private.",
+                    ],
+                    "grantKey": [
+                        "type": "string",
+                        "description": "Optional independent preallocated secret for requestGrant. Supply the original secret and receipt to replay a grant request.",
+                    ],
+                    "grantHandle": [
+                        "type": "string",
+                        "description": "Reuse an approved temporary grant for a new attempt with a fresh receipt. Omit requestGrant.",
+                    ],
                     "receipt": receiptSchema,
                 ] as [String: Any],
             ] as [String: Any],

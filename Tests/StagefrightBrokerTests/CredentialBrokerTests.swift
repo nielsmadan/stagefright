@@ -1,10 +1,10 @@
 import Darwin
 import Foundation
 import Security
-import Synchronization
-import StagefrightCore
-import Testing
 @testable import StagefrightBroker
+import StagefrightCore
+import Synchronization
+import Testing
 
 @Test func explicitlyScopedKeychainRoundTripsRotatesAndDeletesTokens() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -183,7 +183,11 @@ import Testing
     #expect(replacement.identity == previous.workingDirectoryIdentity)
     #expect(URL(fileURLWithPath: replacement.effectivePath).lastPathComponent == moved.lastPathComponent)
 
-    let service = RequestService(store: fixture.store, inspectExecutable: CredentialBroker.inspectExecutable, inspectDirectory: CredentialBroker.inspectDirectory)
+    let service = RequestService(
+        store: fixture.store,
+        inspectExecutable: CredentialBroker.inspectExecutable,
+        inspectDirectory: CredentialBroker.inspectDirectory
+    )
     let retry = SubmitRequest(binding: fixture.bindingID, arguments: [], directory: alias.path,
                               reason: "Exercise the approved command", receipt: receipt)
     #expect(service.handle(.submit(retry)) == .success(second))
@@ -253,7 +257,8 @@ func legacySnapshotWithoutAnEffectivePathRunsOnlyIfItsSubmittedPathIsPhysical(us
     })
     let directory = try CredentialBroker.inspectDirectory(fixture.directory.path)
     let request = try SubmitRequest(binding: binding.id, arguments: [], directory: fixture.directory.path, reason: "Monitor",
-                                    receipt: RequestReceipt.generate(), grantMode: .duration(seconds: 60), grantHandle: RequestReceipt.generate())
+                                    receipt: RequestReceipt.generate(), grantMode: .duration(seconds: 60),
+                                    grantHandle: RequestReceipt.generate())
     let submitted = try store.submit(request, workingDirectoryIdentity: directory.identity, effectiveDirectory: directory.effectivePath)
     let reviewed = try #require(try store.request(submitted.id)?.request)
     let result = try #require(try await broker.grantAndExecute(reviewed))
@@ -265,10 +270,10 @@ private struct ReadOnlyFixtureCredential: CredentialStorage {
     let value: String
     let beforeRead: @Sendable () throws -> Void
 
-    func add(_ token: String, account: String) throws { throw CredentialBrokerError.invalidCredential }
-    func remove(account: String) throws { throw CredentialBrokerError.invalidCredential }
+    func add(_: String, account _: String) throws { throw CredentialBrokerError.invalidCredential }
+    func remove(account _: String) throws { throw CredentialBrokerError.invalidCredential }
 
-    func token(account: String) throws -> String? {
+    func token(account _: String) throws -> String? {
         try beforeRead()
         return value
     }
@@ -308,7 +313,7 @@ private func isolatedKeychain(in directory: URL, name: String) throws -> SecKeyc
     let (pending, _) = try fixture.submit()
     let original = try #require(try fixture.store.configuredBindings().first)
     let metadata = try fixture.broker.saveBinding(id: fixture.bindingID, executable: path, environmentVariable: fixture.variable,
-                                                 description: "Updated permission guidance", editing: original)
+                                                  description: "Updated permission guidance", editing: original)
     #expect(metadata == first)
     let result = try #require(try await fixture.broker.approveAndExecute(fixture.reviewed(pending.id)))
     #expect(try execution(from: result).stdout == "first")
@@ -316,11 +321,11 @@ private func isolatedKeychain(in directory: URL, name: String) throws -> SecKeyc
     let updated = try #require(try fixture.store.configuredBindings().first)
     _ = try fixture.executable(body: "printf second")
     let stillPinned = try fixture.broker.saveBinding(id: fixture.bindingID, executable: path, environmentVariable: fixture.variable,
-                                                    description: "Updated tool and guidance", editing: updated)
+                                                     description: "Updated tool and guidance", editing: updated)
     #expect(stillPinned == first)
     let pinned = try #require(try fixture.store.configuredBindings().first)
     let replaced = try fixture.broker.saveBinding(id: fixture.bindingID, executable: path, environmentVariable: fixture.variable,
-                                                 description: "Updated tool and guidance", editing: pinned)
+                                                  description: "Updated tool and guidance", editing: pinned)
     #expect(replaced.revision == first.revision + 1)
     #expect(try fixture.store.bindingPage(after: nil).bindings.map(\.description) == ["Updated tool and guidance"])
 }

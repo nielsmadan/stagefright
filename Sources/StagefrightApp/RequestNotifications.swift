@@ -55,7 +55,7 @@ final class RequestNotifications {
         self.deliver = deliver
         self.withdraw = withdraw
         self.withdrawAll = withdrawAll
-        enabled = preferences.bool(forKey: Self.preferenceKey)
+        self.enabled = preferences.bool(forKey: Self.preferenceKey)
     }
 
     func setEnabled(_ value: Bool) async {
@@ -118,7 +118,7 @@ struct RequestNotificationSettings: View {
             if notifications.denied {
                 Text("Allow notifications for Stagefright in System Settings → Notifications.")
             }
-            if notifications.enabled && notifications.authorization == .notDetermined {
+            if notifications.enabled, notifications.authorization == .notDetermined {
                 Text("Turn request notifications off and on to request macOS permission again.")
             }
             if let error = notifications.error { Text(error).foregroundStyle(.secondary) }

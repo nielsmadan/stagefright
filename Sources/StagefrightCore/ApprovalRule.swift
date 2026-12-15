@@ -1,5 +1,5 @@
-import Foundation
 import CryptoKit
+import Foundation
 
 public struct ApprovalSession: Codable, Equatable, Sendable {
     public let threadID: UUID
@@ -13,7 +13,7 @@ public struct ApprovalSession: Codable, Equatable, Sendable {
     init?(threadID: UUID?, key: String?) {
         guard let threadID, let key, RequestReceipt.isValid(key) else { return nil }
         self.threadID = threadID
-        keyFingerprint = RequestReceipt.digest(key)
+        self.keyFingerprint = RequestReceipt.digest(key)
     }
 }
 
@@ -55,30 +55,30 @@ public struct ApprovalRule: Identifiable, Codable, Sendable {
     }
 
     init(request: RequestSnapshot, regex: String?, thisSession: Bool) throws {
-        if thisSession && request.approvalSession == nil {
+        if thisSession, request.approvalSession == nil {
             throw RequestStoreError.invalidRequest("A session key and Codex thread ID are required.")
         }
-        id = UUID()
-        binding = request.binding
-        executable = request.executable
-        startedAs = request.startedAs
-        directory = request.effectiveDirectory ?? request.directory
-        directoryIdentity = request.workingDirectoryIdentity
-        session = thisSession ? request.approvalSession : nil
+        self.id = UUID()
+        self.binding = request.binding
+        self.executable = request.executable
+        self.startedAs = request.startedAs
+        self.directory = request.effectiveDirectory ?? request.directory
+        self.directoryIdentity = request.workingDirectoryIdentity
+        self.session = thisSession ? request.approvalSession : nil
         if let regex {
             guard try Self.regexMatches(regex, command: Self.command(request)) else {
                 throw RequestStoreError.invalidRequest("The expression must match the full reviewed command.")
             }
-            match = .regex(regex)
+            self.match = .regex(regex)
         } else {
-            match = .exact(request.arguments)
+            self.match = .exact(request.arguments)
         }
     }
 
     init(granting request: RequestSnapshot, at date: Date) throws {
         guard let mode = request.grantMode, let digest = request.grantHandleDigest else { throw RequestStoreError.reviewChanged }
         try self.init(request: request, regex: nil, thisSession: request.approvalSession != nil)
-        temporary = try TemporaryGrant(handleDigest: digest, mode: mode, at: date)
+        self.temporary = try TemporaryGrant(handleDigest: digest, mode: mode, at: date)
     }
 
     func matches(_ request: RequestSnapshot, command: String) -> Bool {
@@ -115,7 +115,7 @@ public struct ApprovalRule: Identifiable, Codable, Sendable {
             bytes.reserveCapacity(argument.utf8.count)
             for byte in argument.utf8 {
                 switch byte {
-                case 48...57, 65...90, 97...122, 45, 46, 47, 58, 61, 64, 95:
+                case 48 ... 57, 65 ... 90, 97 ... 122, 45, 46, 47, 58, 61, 64, 95:
                     bytes.append(byte)
                 default:
                     bytes.append(contentsOf: [92, 120, hex[Int(byte >> 4)], hex[Int(byte & 15)]])

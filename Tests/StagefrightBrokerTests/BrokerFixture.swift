@@ -1,8 +1,8 @@
 import Foundation
+@testable import StagefrightBroker
 import StagefrightCore
 import Synchronization
 import Testing
-@testable import StagefrightBroker
 
 struct BrokerFixture {
     let paths: StagefrightPaths
@@ -18,11 +18,11 @@ struct BrokerFixture {
         credentials: any CredentialStorage = FixtureCredentials(),
         runner: RunnerConfiguration = RunnerConfiguration()
     ) throws {
-        paths = StagefrightPaths(directory: directory)
+        self.paths = StagefrightPaths(directory: directory)
         try paths.prepare()
-        store = try RequestStore(databaseURL: paths.database)
+        self.store = try RequestStore(databaseURL: paths.database)
         self.credentials = credentials
-        broker = CredentialBroker(store: store, credentials: credentials, runner: runner)
+        self.broker = CredentialBroker(store: store, credentials: credentials, runner: runner)
     }
 
     var directory: URL { paths.directory }
@@ -47,7 +47,13 @@ struct BrokerFixture {
 
     @discardableResult
     func bind(_ executable: String) throws -> BindingVersion {
-        try broker.saveBinding(id: bindingID, executable: executable, environmentVariable: variable, token: canary, description: "Fixture command")
+        try broker.saveBinding(
+            id: bindingID,
+            executable: executable,
+            environmentVariable: variable,
+            token: canary,
+            description: "Fixture command"
+        )
     }
 
     func submit(

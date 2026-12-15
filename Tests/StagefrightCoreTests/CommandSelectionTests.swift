@@ -200,7 +200,7 @@ private func submission(binding: String?, command: String?, receipt: String = ""
     #expect(throws: RequestStoreError.invalidBinding("Each command in a binding needs a different file name.")) {
         try store.saveBinding(githubBinding(attached: [duplicate]))
     }
-    let many = (0...BindingDefinition.attachedExecutableLimit).map {
+    let many = (0 ... BindingDefinition.attachedExecutableLimit).map {
         PinnedExecutable(path: "/opt/tools/tool-\($0)", sha256: String(repeating: "e", count: 64))
     }
     let relative = PinnedExecutable(path: "tools/tofu", sha256: String(repeating: "e", count: 64))
@@ -225,20 +225,23 @@ private func submission(binding: String?, command: String?, receipt: String = ""
         id = try store.submit(original, workingDirectoryIdentity: sampleDirectoryIdentity).id
         let database = try SQLiteDatabase.open(url: fixture.paths.database) { _ in }
         let definition = try #require(try database.read("SELECT definition FROM binding_versions WHERE id = ?",
-                                                         [.text(version.id)]) { $0.blob(0) }.first ?? nil)
+                                                        [.text(version.id)]) { $0.blob(0) }.first ?? nil)
         var legacyDefinition = try #require(try JSONSerialization.jsonObject(with: definition) as? [String: Any])
         legacyDefinition.removeValue(forKey: "attachedExecutables")
         try database.write("UPDATE binding_versions SET definition = ? WHERE id = ?",
                            [.blob(try JSONSerialization.data(withJSONObject: legacyDefinition)), .text(version.id)])
         let stored = try #require(try database.read("SELECT submission FROM requests WHERE id = ?",
-                                                     [.text(id.uuidString)]) { $0.blob(0) }.first ?? nil)
+                                                    [.text(id.uuidString)]) { $0.blob(0) }.first ?? nil)
         var legacy = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
         for key in ["command", "automaticMatch", "executable", "origin"] {
             legacy.removeValue(forKey: key)
         }
         try database.write("UPDATE requests SET submission = ? WHERE id = ?",
                            [.blob(try JSONSerialization.data(withJSONObject: legacy)), .text(id.uuidString)])
-        try database.execute("DROP INDEX requests_grant_seeds; ALTER TABLE requests DROP COLUMN grant_seed_digest; DROP INDEX requests_grant_attempts; DROP TABLE approval_rules; ALTER TABLE requests DROP COLUMN approval_rule; PRAGMA user_version=4;")
+        try database
+            .execute(
+                "DROP INDEX requests_grant_seeds; ALTER TABLE requests DROP COLUMN grant_seed_digest; DROP INDEX requests_grant_attempts; DROP TABLE approval_rules; ALTER TABLE requests DROP COLUMN approval_rule; PRAGMA user_version=4;"
+            )
     }
     let store = try fixture.store()
     let snapshot = try store.reviewed(id)

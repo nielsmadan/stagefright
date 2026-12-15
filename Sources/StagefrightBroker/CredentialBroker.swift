@@ -310,11 +310,10 @@ public final class CredentialBroker: Sendable {
     }
 
     private func finish(_ claim: ExecutionClaim, with result: ExecutionResult?) throws -> RequestResult {
-        let finished: Bool
-        if let result {
-            finished = try store.finish(claim, with: result)
+        let finished: Bool = if let result {
+            try store.finish(claim, with: result)
         } else {
-            finished = try store.finishUnknown(claim)
+            try store.finishUnknown(claim)
         }
         guard finished, let record = try store.request(claim.request.id) else {
             throw CredentialBrokerError.claimUnavailable

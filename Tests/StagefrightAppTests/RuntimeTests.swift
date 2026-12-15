@@ -1,8 +1,8 @@
 import Foundation
 import Security
+@testable import StagefrightApp
 import StagefrightCore
 import Testing
-@testable import StagefrightApp
 
 #if DEBUG
 @Test(.timeLimit(.minutes(1)))
@@ -134,7 +134,7 @@ func socketUpdatesReviewAndOnlyTheReviewedRequestRuns() async throws {
     let execution = try #require(model.approve(presentation))
     #expect(model.approve(presentation) == nil)
     await execution.value
-    for _ in 0..<3 { model.receive(try #require(await changes.next())) }
+    for _ in 0 ..< 3 { model.receive(try #require(await changes.next())) }
     let succeeded = try fixture.result(first.receipt)
     #expect(succeeded.state == .succeeded)
     if case .execution(let output) = succeeded.completion {
@@ -274,7 +274,7 @@ struct RuntimeFixture {
     let client: UnixSocketClient
 
     init() throws {
-        paths = StagefrightPaths(directory: URL(fileURLWithPath: "/tmp/sf-\(UUID())", isDirectory: true))
+        self.paths = StagefrightPaths(directory: URL(fileURLWithPath: "/tmp/sf-\(UUID())", isDirectory: true))
         try paths.prepare()
         var fixtureKeychain: SecKeychain?
         let password = UUID().uuidString
@@ -283,8 +283,8 @@ struct RuntimeFixture {
             UInt32(password.utf8.count), password, false, nil, &fixtureKeychain
         )
         try #require(status == errSecSuccess)
-        keychain = try #require(fixtureKeychain)
-        client = UnixSocketClient(socketURL: paths.socket)
+        self.keychain = try #require(fixtureKeychain)
+        self.client = UnixSocketClient(socketURL: paths.socket)
     }
 
     func start() throws -> StagefrightRuntime {
@@ -314,8 +314,14 @@ struct RuntimeFixture {
 
     func submit(_ argument: String, command: String? = nil, directory: String? = nil) throws -> (result: RequestResult, receipt: String) {
         let receipt = try RequestReceipt.generate()
-        let request = SubmitRequest(binding: "fixture", command: command, arguments: [argument], directory: directory ?? paths.directory.path,
-                                    reason: "Run an isolated fixture", receipt: receipt)
+        let request = SubmitRequest(
+            binding: "fixture",
+            command: command,
+            arguments: [argument],
+            directory: directory ?? paths.directory.path,
+            reason: "Run an isolated fixture",
+            receipt: receipt
+        )
         return (try call(.submit(request)), receipt)
     }
 
@@ -323,7 +329,7 @@ struct RuntimeFixture {
 
     private func call(_ request: IPCRequest) throws -> RequestResult {
         switch try client.request(request) {
-        case .success(let result): return result
+        case .success(let result): result
         case .catalog: throw RequestStoreError.corruptStorage
         case .failure(let failure): throw failure
         }

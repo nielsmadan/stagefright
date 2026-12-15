@@ -20,6 +20,7 @@ private struct Surface: Decodable, Identifiable {
         let id: SceneID
         let title: String
     }
+
     let id: String
     let title: String
     let source: String
@@ -76,14 +77,14 @@ private final class CatalogHost: NSObject, NSApplicationDelegate {
     private let window: NSWindow
 
     init(surfaces: [Surface], initial: SceneID) {
-        window = NSWindow(contentViewController: NSHostingController(rootView: CatalogBrowser(surfaces: surfaces, initial: initial)))
+        self.window = NSWindow(contentViewController: NSHostingController(rootView: CatalogBrowser(surfaces: surfaces, initial: initial)))
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.title = "Stagefright Design Workbench"
         window.setContentSize(NSSize(width: 940, height: 666))
         window.center()
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationDidFinishLaunching(_: Notification) {
         let menu = NSMenu()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Quit Design Workbench", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -103,7 +104,7 @@ private final class CatalogHost: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
 }
 
 private struct CatalogBrowser: View {
@@ -156,8 +157,8 @@ private final class FixtureShortcutStore: ShortcutBindingsStore {
 
 private final class FixtureDefaults: UserDefaults, @unchecked Sendable {
     private var enabled = false
-    override func bool(forKey key: String) -> Bool { enabled }
-    override func set(_ value: Bool, forKey defaultName: String) { enabled = value }
+    override func bool(forKey _: String) -> Bool { enabled }
+    override func set(_ value: Bool, forKey _: String) { enabled = value }
 }
 
 private struct ScenarioView: View {
@@ -173,7 +174,12 @@ private struct ScenarioView: View {
         delegate.shortcuts = ReviewShortcuts(store: FixtureShortcutStore()) {}
         let hasQueue = [.selected, .grant, .long, .assessing, .denial, .retired, .result, .ruleEditor].contains(id)
         let activity = id == .result ? WorkbenchFixtures.result : nil
-        let examples = hasQueue ? WorkbenchFixtures.requests(long: id == .long, assessing: id == .assessing, denial: id == .denial, grantMode: id == .grant ? .untilSuccess : nil) : []
+        let examples = hasQueue ? WorkbenchFixtures.requests(
+            long: id == .long,
+            assessing: id == .assessing,
+            denial: id == .denial,
+            grantMode: id == .grant ? .untilSuccess : nil
+        ) : []
         let bindings = [.firstRun, .noBindings].contains(id) ? [] : WorkbenchFixtures.bindings
         delegate.model.loadFixture(
             queue: examples.filter { $0.id != activity?.id },
@@ -184,14 +190,19 @@ private struct ScenarioView: View {
         _delegate = State(initialValue: delegate)
         let allowed = id != .denied
         _notices = State(initialValue: RequestNotifications(preferences: FixtureDefaults(),
-            authorize: { allowed }, permission: { allowed ? .authorized : .denied }, deliver: { _ in },
-            withdraw: { _ in }, withdrawAll: {}))
+                                                            authorize: { allowed }, permission: { allowed ? .authorized : .denied },
+                                                            deliver: { _ in },
+                                                            withdraw: { _ in }, withdrawAll: {}))
     }
 
     @ViewBuilder var body: some View {
         switch id {
         case .selected, .grant, .long, .assessing, .opening, .empty, .firstRun, .unavailable, .retired, .result:
-            ReviewWindow(delegate: delegate, showsStartupProgress: id == .opening, openBindingSettings: { navigate(id == .firstRun ? .noBindings : .configured) })
+            ReviewWindow(
+                delegate: delegate,
+                showsStartupProgress: id == .opening,
+                openBindingSettings: { navigate(id == .firstRun ? .noBindings : .configured) }
+            )
         case .denial:
             if let presentation = delegate.model.selection.presentation, let record = delegate.model.selected {
                 DenialSheet(draft: DenialDraft(presentation: presentation, request: record.request,

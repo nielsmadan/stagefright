@@ -64,7 +64,7 @@ struct JSONLine {
         guard consume(34) else { throw InvalidJSON() }
         while let next {
             index += 1
-            if next == 34 { return start..<index }
+            if next == 34 { return start ..< index }
             if next == 92 {
                 guard index < bytes.count else { throw InvalidJSON() }
                 index += 1

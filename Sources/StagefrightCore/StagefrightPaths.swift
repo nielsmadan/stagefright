@@ -59,7 +59,7 @@ enum PrivateFiles {
 
     static func prepareDirectory(_ url: URL) throws {
         let path = try checkedPath(url)
-        if mkdir(path, 0o700) != 0 && errno != EEXIST {
+        if mkdir(path, 0o700) != 0, errno != EEXIST {
             throw StagefrightPathError.systemCall("mkdir", errno)
         }
         try verifyDirectory(url)

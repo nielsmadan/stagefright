@@ -72,9 +72,15 @@ import Testing
         (#"{"version":1,"method":"approve","receipt":"unused"}"#, .malformedRequest),
         (#"{"version":1,"method":"result","receipt":"unused","id":"extra"}"#, .malformedRequest),
         (#"{"version":1,"method":"result","receipt":23}"#, .malformedRequest),
-        (#"{"version":1,"method":"submit","codexThreadId":"not-a-uuid","receipt":"unused","binding":"demo","arguments":[],"directory":"/tmp","reason":"test"}"#, .malformedRequest),
+        (
+            #"{"version":1,"method":"submit","codexThreadId":"not-a-uuid","receipt":"unused","binding":"demo","arguments":[],"directory":"/tmp","reason":"test"}"#,
+            .malformedRequest
+        ),
         (#"{"version":2,"method":"result","receipt":"unused"}"#, .unsupportedVersion),
-        (#"{"version":1,"method":"submit","callback":"fixture","receipt":"unused","binding":"demo","arguments":[],"directory":"/tmp","reason":"test"}"#, .malformedRequest),
+        (
+            #"{"version":1,"method":"submit","callback":"fixture","receipt":"unused","binding":"demo","arguments":[],"directory":"/tmp","reason":"test"}"#,
+            .malformedRequest
+        ),
         (#"{"version":1,"method":"result","receipt"#, .malformedRequest),
     ]
     for (frame, expected) in frames {
@@ -170,7 +176,7 @@ private func exchange(_ json: String, socket: URL) throws -> Data {
     try peer.send(payload)
     let header = try peer.readExactly(4)
     let size = header.reduce(0) { ($0 << 8) | Int($1) }
-    try #require((1...StagefrightLimits.responseFrameBytes).contains(size))
+    try #require((1 ... StagefrightLimits.responseFrameBytes).contains(size))
     return try peer.readExactly(size)
 }
 

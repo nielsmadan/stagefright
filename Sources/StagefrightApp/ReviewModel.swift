@@ -15,7 +15,7 @@ struct DenialReasonEditor {
     private(set) var reason: String
     private var wasEdited = false
 
-    init(_ suggestion: String) { reason = suggestion }
+    init(_ suggestion: String) { self.reason = suggestion }
 
     mutating func edit(_ text: String) {
         reason = text
@@ -125,7 +125,8 @@ final class ReviewModel {
     }
 
     func canAct(on presentation: ReviewSelection.Presentation, requiresEnd: Bool = false) -> Bool {
-        isReviewing && runtime != nil && queueError == nil && ruleDraft == nil && presentedResult == nil && denialDraft == nil && !deciding.contains(presentation.requestID)
+        isReviewing && runtime != nil && queueError == nil && ruleDraft == nil && presentedResult == nil && denialDraft == nil && !deciding
+            .contains(presentation.requestID)
             && selection.canAct(on: presentation, requiresEnd: requiresEnd)
     }
 

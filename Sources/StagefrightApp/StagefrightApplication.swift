@@ -44,25 +44,25 @@ final class StagefrightDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
     private var statusItem: NSStatusItem?
     private let logger = Logger(subsystem: "com.nielsmadan.stagefright", category: "app")
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
+    func applicationWillFinishLaunching(_: Notification) {
         if notifications != nil {
             UNUserNotificationCenter.current().delegate = self
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+    nonisolated func userNotificationCenter(_: UNUserNotificationCenter,
+                                            willPresent _: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list]
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+    nonisolated func userNotificationCenter(_: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             await showReview()
         }
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationDidFinishLaunching(_: Notification) {
         guard !didStart else { return }
         didStart = true
         NSApp.setActivationPolicy(.regular)
@@ -78,10 +78,10 @@ final class StagefrightDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
             changes = Task { [weak self] in
                 for await change in runtime.changes {
                     guard let self else { return }
-                    self.model.receive(change)
-                    self.refreshStatusItem()
-                    self.requestChanged?(change)
-                    if let notifications = self.notifications, notifications.enabled {
+                    model.receive(change)
+                    refreshStatusItem()
+                    requestChanged?(change)
+                    if let notifications, notifications.enabled {
                         switch change {
                         case .submitted(let id), .stateChanged(let id):
                             Task {
@@ -113,15 +113,15 @@ final class StagefrightDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
         return .terminateLater
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    func applicationWillTerminate(_: Notification) {
         changes?.cancel()
         shortcuts.stop()
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         showReview()
         return false
     }
@@ -202,12 +202,11 @@ enum AppResources {
     }
 
     static func statusTemplateURL(in application: Bundle = .main) -> URL? {
-        let resources: Bundle?
-        if application.bundleURL.pathExtension == "app" {
-            resources = application.url(forResource: "Stagefright_StagefrightApp", withExtension: "bundle")
+        let resources: Bundle? = if application.bundleURL.pathExtension == "app" {
+            application.url(forResource: "Stagefright_StagefrightApp", withExtension: "bundle")
                 .flatMap(Bundle.init(url:))
         } else {
-            resources = .module
+            .module
         }
         return resources?.url(forResource: "status-template", withExtension: "png")
     }
@@ -216,13 +215,13 @@ enum AppResources {
 struct ReviewWindowWitness: NSViewRepresentable {
     let register: (NSWindow) -> Void
 
-    func makeNSView(context: Context) -> Witness {
+    func makeNSView(context _: Context) -> Witness {
         let witness = Witness()
         witness.register = register
         return witness
     }
 
-    func updateNSView(_ view: Witness, context: Context) { view.register = register }
+    func updateNSView(_ view: Witness, context _: Context) { view.register = register }
 
     final class Witness: NSView {
         var register: ((NSWindow) -> Void)?

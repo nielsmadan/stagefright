@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
+@testable import StagefrightBroker
 import StagefrightCore
 import Testing
-@testable import StagefrightBroker
 
 private func physicalPath(_ path: String) throws -> String {
     let resolved = try #require(realpath(path, nil))

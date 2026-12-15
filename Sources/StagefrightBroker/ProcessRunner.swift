@@ -107,9 +107,9 @@ struct SpawnedCommand {
                 var status: Int32 = 0
                 let result = waitpid(pid, &status, WNOHANG)
                 if result == pid {
-                    let signal = status & 0x7f
+                    let signal = status & 0x7F
                     let termination: ExecutionTermination = signal == 0
-                        ? .exited(status: (status >> 8) & 0xff)
+                        ? .exited(status: (status >> 8) & 0xFF)
                         : .signaled(signal: signal)
                     return Self.result(termination, output: output, reachedEOF: reachedEOF)
                 }

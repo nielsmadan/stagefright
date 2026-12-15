@@ -34,24 +34,45 @@ package enum WorkbenchFixtures {
         let reason = "The change has been verified on staging. Close the tracking issue with a summary."
         let assessment = RequestScore(risk: .medium, recommendation: .review, rationale: "Confirm the issue number before closing it.")
         let inactive = ScoreState(revision: 0, completion: nil, model: nil, denialSuggestion: nil)
-        let score = ScoreState(revision: 1, completion: assessing ? nil : .scored(assessment), model: "fixture-model", denialSuggestion: nil)
+        let score = ScoreState(
+            revision: 1,
+            completion: assessing ? nil : .scored(assessment),
+            model: "fixture-model",
+            denialSuggestion: nil
+        )
         let suggestion = "Confirm which project owns the issue before closing it."
-        let secondOpinion = ScoreState(revision: 1, completion: .scored(.init(risk: .high, recommendation: .deny,
-            rationale: suggestion, denialReason: suggestion)), model: "fixture-model", denialSuggestion: suggestion)
+        let secondOpinion = ScoreState(revision: 1, completion: .scored(.init(
+            risk: .high,
+            recommendation: .deny,
+            rationale: suggestion,
+            denialReason: suggestion
+        )), model: "fixture-model", denialSuggestion: suggestion)
         let args = ["issue", "close", "42", "--comment", "Verified on staging."]
         let examples: [(String, ConfiguredBinding, [String], String)] = [
-            ("00000000-0000-4000-8000-000000000001", gh, long ? ["issue", "edit", "42"] + (1...24).flatMap { ["--add-label", "component-\($0)"] } : args, reason),
-            ("00000000-0000-4000-8000-000000000002", cf, ["--version"], "Check the Cloudflare CLI version on the staging machine.")
+            (
+                "00000000-0000-4000-8000-000000000001",
+                gh,
+                long ? ["issue", "edit", "42"] + (1 ... 24).flatMap { ["--add-label", "component-\($0)"] } : args,
+                reason
+            ),
+            ("00000000-0000-4000-8000-000000000002", cf, ["--version"], "Check the Cloudflare CLI version on the staging machine."),
         ]
         return examples.map { id, binding, arguments, reason in
             let snapshot = RequestSnapshot(
                 id: UUID(uuidString: id)!, binding: binding.version, executable: binding.version.definition.primaryExecutable,
                 origin: .primary, startedAs: nil, arguments: arguments,
                 directory: "/workspace/example", effectiveDirectory: "/workspace/example", reason: reason,
-                codexThreadID: nil, workingDirectoryIdentity: .init(device: 1, inode: 42), submittedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                codexThreadID: nil, workingDirectoryIdentity: .init(device: 1, inode: 42),
+                submittedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 grantMode: grantMode
             )
-            return RequestRecord(request: snapshot, state: .pending, completion: nil, score: denial ? secondOpinion : inactive, automaticScore: binding.id == gh.id ? score : inactive)
+            return RequestRecord(
+                request: snapshot,
+                state: .pending,
+                completion: nil,
+                score: denial ? secondOpinion : inactive,
+                automaticScore: binding.id == gh.id ? score : inactive
+            )
         }
     }
 }

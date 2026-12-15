@@ -18,28 +18,28 @@ struct ClientReply: Encodable {
     let error: ClientError?
 
     init(_ result: RequestResult, receipt: String?) {
-        grantAccepted = result.grantAccepted
-        id = result.id
-        state = result.state
-        completion = receipt == nil ? result.completion : nil
+        self.grantAccepted = result.grantAccepted
+        self.id = result.id
+        self.state = result.state
+        self.completion = receipt == nil ? result.completion : nil
         self.receipt = receipt
-        error = nil
+        self.error = nil
     }
 
     init(_ page: BindingPage) {
-        bindings = page.bindings
-        nextCursor = page.nextCursor
-        id = nil
-        state = nil
-        completion = nil
-        receipt = nil
-        error = nil
+        self.bindings = page.bindings
+        self.nextCursor = page.nextCursor
+        self.id = nil
+        self.state = nil
+        self.completion = nil
+        self.receipt = nil
+        self.error = nil
     }
 
     init(error: ClientError, receipt: String? = nil) {
-        id = nil
-        state = nil
-        completion = nil
+        self.id = nil
+        self.state = nil
+        self.completion = nil
         self.receipt = receipt
         self.error = error
     }
@@ -49,7 +49,7 @@ struct Client {
     let send: (IPCRequest) throws -> IPCResponse
 
     init(environment: [String: String]) {
-        send = { request in
+        self.send = { request in
             let paths = try StagefrightPaths.configured(environment: environment)
             return try UnixSocketClient(socketURL: paths.socket).request(request)
         }
@@ -61,7 +61,8 @@ struct Client {
 
     func submit(
         binding: String?, command: String? = nil, arguments: [String], directory: String, reason: String, receipt: String?,
-        grantMode: GrantMode? = nil, grantHandle: String? = nil, grantKey: String? = nil, threadID: UUID? = nil, sessionKey: String? = nil, codexEnvironment: CodexRoutingEnvironment? = nil
+        grantMode: GrantMode? = nil, grantHandle: String? = nil, grantKey: String? = nil, threadID: UUID? = nil, sessionKey: String? = nil,
+        codexEnvironment: CodexRoutingEnvironment? = nil
     ) -> ClientReply {
         let token: String
         do {
@@ -110,20 +111,21 @@ struct Client {
             case (.submit, .success(let result)), (.result, .success(let result)):
                 return ClientReply(result, receipt: receipt)
             case (.listBindings, .failure(let failure)) where failure.code == .malformedRequest
-                    && failure.message == "Only submit and result are supported.":
+                && failure.message == "Only submit and result are supported.":
                 return ClientReply(error: ClientError(code: "unsupportedMethod",
                                                       message: "Open the updated Stagefright app to discover bindings."))
             case (.submit(let submission), .failure(let failure)) where submission.grantHandle != nil
-                    && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
+                && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
                 return ClientReply(error: ClientError(code: "unsupportedFeature",
-                                                      message: "Open the updated Stagefright app to use temporary grants."), receipt: receipt)
+                                                      message: "Open the updated Stagefright app to use temporary grants."),
+                                   receipt: receipt)
             case (.submit(let submission), .failure(let failure)) where submission.sessionKey != nil
-                    && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
+                && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
                 return ClientReply(error: ClientError(code: "unsupportedFeature",
                                                       message: "Open the updated Stagefright app to submit a paired session request."),
                                    receipt: receipt)
             case (.submit(let submission), .failure(let failure)) where submission.command != nil
-                    && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
+                && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
                 return ClientReply(error: ClientError(code: "unsupportedFeature",
                                                       message: "Open the updated Stagefright app to run other commands."),
                                    receipt: receipt)
@@ -138,7 +140,8 @@ struct Client {
             ), receipt: receipt)
         } catch {
             return ClientReply(error: ClientError(
-                code: "unavailable", message: "Could not reach Stagefright. Check that the app is running and uses the same state directory."
+                code: "unavailable",
+                message: "Could not reach Stagefright. Check that the app is running and uses the same state directory."
             ), receipt: receipt)
         }
     }
