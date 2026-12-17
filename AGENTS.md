@@ -25,7 +25,7 @@ server. Users and setup: `README.md`.
 ## Layout
 
 - `Sources/StagefrightCore/`: models, SQLite request store, socket IPC, paths and approval rules. `CSQLite` wraps the system SQLite.
-- `Sources/StagefrightBroker/`: Keychain credentials and the process runner; only the app links it.
+- `Sources/StagefrightBroker/`: Keychain credentials and the process runner; only the app links it. `CRemovefile` exposes `removefile.h`, which the macOS 26 SDK's Darwin module omits.
 - `Sources/StagefrightClient/` and `Sources/stagefright/`: the helper CLI and MCP server.
 - `Sources/StagefrightApp/`: the SwiftUI/AppKit app: review window, settings, scoring, notifications, Sparkle updates (`Updates.swift`) and the design workbench.
 - `Packaging/Info.plist`: the app's Info.plist, including the version and Sparkle keys. `homebrew/stagefright.rb.in`: cask template. `appcast.xml`: the Sparkle feed.

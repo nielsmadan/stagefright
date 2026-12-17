@@ -17,8 +17,9 @@ let package = Package(
     ],
     targets: [
         .systemLibrary(name: "CSQLite"),
+        .systemLibrary(name: "CRemovefile"),
         .target(name: "StagefrightCore", dependencies: ["CSQLite"]),
-        .target(name: "StagefrightBroker", dependencies: ["StagefrightCore"]),
+        .target(name: "StagefrightBroker", dependencies: ["CRemovefile", "StagefrightCore"]),
         .target(name: "StagefrightClient", dependencies: ["StagefrightCore"]),
         .executableTarget(
             name: "StagefrightApp",

@@ -1,3 +1,4 @@
+import CRemovefile
 import Darwin
 import Foundation
 import OSLog

@@ -1,0 +1,4 @@
+module CRemovefile [system] {
+    header "shim.h"
+    export *
+}
