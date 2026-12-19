@@ -61,8 +61,8 @@ struct Client {
 
     func submit(
         binding: String?, command: String? = nil, arguments: [String], directory: String, reason: String, receipt: String?,
-        grantMode: GrantMode? = nil, grantHandle: String? = nil, grantKey: String? = nil, threadID: UUID? = nil, sessionKey: String? = nil,
-        codexEnvironment: CodexRoutingEnvironment? = nil
+        grantMode: GrantMode? = nil, grantHandle: String? = nil, grantKey: String? = nil, threadID: UUID? = nil,
+        sessionKey: String? = nil, codexEnvironment: CodexRoutingEnvironment? = nil, interactive: Bool = false
     ) -> ClientReply {
         let token: String
         do {
@@ -73,6 +73,12 @@ struct Client {
         guard RequestReceipt.isValid(token) else {
             return ClientReply(error: ClientError(
                 code: "invalidRequest", message: "The receipt must be 64 lowercase hexadecimal characters."
+            ))
+        }
+        guard !interactive || (grantMode == nil && grantHandle == nil && grantKey == nil) else {
+            return ClientReply(error: ClientError(
+                code: "invalidRequest",
+                message: "Interactive commands require one-time review and cannot request or reuse grants."
             ))
         }
         guard grantMode == nil || grantHandle == nil else {
@@ -89,7 +95,8 @@ struct Client {
         }
         var response = reply(to: .submit(SubmitRequest(
             binding: binding, command: command, arguments: arguments, directory: directory, reason: reason, receipt: token,
-            codexThreadID: threadID, codexEnvironment: codexEnvironment, sessionKey: sessionKey, grantMode: grantMode, grantHandle: handle
+            codexThreadID: threadID, codexEnvironment: codexEnvironment, sessionKey: sessionKey,
+            grantMode: grantMode, grantHandle: handle, interactive: interactive ? true : nil
         )), receipt: token)
         if grantMode != nil, response.error == nil || response.error?.code == "unavailable" { response.grantHandle = handle }
         return response
@@ -114,21 +121,18 @@ struct Client {
                 && failure.message == "Only submit and result are supported.":
                 return ClientReply(error: ClientError(code: "unsupportedMethod",
                                                       message: "Open the updated Stagefright app to discover bindings."))
-            case (.submit(let submission), .failure(let failure)) where submission.grantHandle != nil
-                && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
-                return ClientReply(error: ClientError(code: "unsupportedFeature",
-                                                      message: "Open the updated Stagefright app to use temporary grants."),
-                                   receipt: receipt)
-            case (.submit(let submission), .failure(let failure)) where submission.sessionKey != nil
-                && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
-                return ClientReply(error: ClientError(code: "unsupportedFeature",
-                                                      message: "Open the updated Stagefright app to submit a paired session request."),
-                                   receipt: receipt)
-            case (.submit(let submission), .failure(let failure)) where submission.command != nil
-                && failure.code == .malformedRequest && failure.message == "The message contains unsupported fields.":
-                return ClientReply(error: ClientError(code: "unsupportedFeature",
-                                                      message: "Open the updated Stagefright app to run other commands."),
-                                   receipt: receipt)
+            case (.submit(let submission), .failure(let failure)) where failure.code == .malformedRequest
+                && failure.message == "The message contains unsupported fields.":
+                let feature: String? = if submission.interactive == true { "run interactive commands" }
+                else if submission.grantHandle != nil { "use temporary grants" }
+                else if submission.sessionKey != nil { "submit a paired session request" }
+                else if submission.command != nil { "run other commands" }
+                else { nil }
+                if let feature {
+                    return ClientReply(error: ClientError(code: "unsupportedFeature",
+                                                          message: "Open the updated Stagefright app to \(feature)."), receipt: receipt)
+                }
+                return ClientReply(error: ClientError(code: failure.code.rawValue, message: failure.message), receipt: receipt)
             case (_, .failure(let failure)):
                 return ClientReply(error: ClientError(code: failure.code.rawValue, message: failure.message), receipt: receipt)
             case (.listBindings, .success), (.submit, .catalog), (.result, .catalog):

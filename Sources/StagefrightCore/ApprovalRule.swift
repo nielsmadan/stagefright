@@ -55,6 +55,9 @@ public struct ApprovalRule: Identifiable, Codable, Sendable {
     }
 
     init(request: RequestSnapshot, regex: String?, thisSession: Bool) throws {
+        guard !request.interactive else {
+            throw RequestStoreError.invalidRequest("Interactive commands require one-time review.")
+        }
         if thisSession, request.approvalSession == nil {
             throw RequestStoreError.invalidRequest("A session key and Codex thread ID are required.")
         }
@@ -82,7 +85,7 @@ public struct ApprovalRule: Identifiable, Codable, Sendable {
     }
 
     func matches(_ request: RequestSnapshot, command: String) -> Bool {
-        guard binding == request.binding,
+        guard !request.interactive, binding == request.binding,
               executable == request.executable,
               startedAs.map({ Data($0.utf8) }) == request.startedAs.map({ Data($0.utf8) }),
               directory.utf8.elementsEqual((request.effectiveDirectory ?? request.directory).utf8),

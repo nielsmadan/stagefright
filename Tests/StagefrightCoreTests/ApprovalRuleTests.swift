@@ -65,6 +65,45 @@ private extension RequestStore {
     #expect(try reopened.admit(sampleSubmission(arguments: argv), workingDirectoryIdentity: sampleDirectoryIdentity).state == .pending)
 }
 
+@Test func interactiveSubmissionRequiresFreshReviewEvenWithMatchingRule() throws {
+    let fixture = try TestFixture()
+    defer { fixture.remove() }
+    let authority = FixtureRuleAuthority()
+    let store = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+    try store.saveBinding(sampleBinding())
+    let arguments = ["secret", "set", "EXAMPLE"]
+    let seed = try store.admit(sampleSubmission(arguments: arguments), workingDirectoryIdentity: sampleDirectoryIdentity)
+    try store.saveRule(for: store.reviewed(seed.id), regex: nil, thisSession: false)
+    let receipt = try RequestReceipt.generate()
+    let submission = SubmitRequest(binding: "demo", arguments: arguments, directory: "/tmp", reason: "Local input",
+                                   receipt: receipt, interactive: true)
+    let submitted = try store.admit(submission, workingDirectoryIdentity: sampleDirectoryIdentity)
+    #expect(submitted.state == .pending)
+
+    let reopened = try RequestStore(databaseURL: fixture.paths.database, ruleAuthority: authority)
+    let reviewed = try reopened.reviewed(submitted.id)
+    #expect(reviewed.interactive)
+    #expect(try reopened.admit(submission, workingDirectoryIdentity: sampleDirectoryIdentity).id == submitted.id)
+    let changed = SubmitRequest(binding: "demo", arguments: arguments, directory: "/tmp", reason: "Local input",
+                                receipt: receipt, interactive: false)
+    #expect(throws: RequestStoreError.self) { try reopened.admit(changed, workingDirectoryIdentity: sampleDirectoryIdentity) }
+    #expect(throws: RequestStoreError.self) { try reopened.saveRule(for: reviewed, regex: nil, thisSession: false) }
+    let grant = SubmitRequest(binding: "demo", arguments: arguments, directory: "/tmp", reason: "Local input",
+                              receipt: try RequestReceipt.generate(), grantMode: .untilSuccess,
+                              grantHandle: try RequestReceipt.generate(), interactive: true)
+    #expect(throws: RequestStoreError.self) { try reopened.admit(grant, workingDirectoryIdentity: sampleDirectoryIdentity) }
+    #expect(try reopened.approve(reviewed))
+    let claim = try #require(try reopened.claim(reviewed))
+    #expect(claim.request == reviewed)
+    #expect(try reopened.finish(claim, with: ExecutionResult(termination: .exited(status: 0), stdout: "private", stderr: "private")))
+    #expect(try reopened.result(receipt: receipt).completion == .execution(ExecutionResult(
+        termination: .exited(status: 0),
+        outputCaptured: false
+    )))
+    #expect(try reopened.admit(sampleSubmission(arguments: arguments), workingDirectoryIdentity: sampleDirectoryIdentity)
+        .state == .approved)
+}
+
 @Test func sessionRuleRequiresEnrolledKeyAndThreadForEachFreshSubmission() throws {
     let fixture = try TestFixture()
     defer { fixture.remove() }

@@ -13,7 +13,8 @@ func submitSeparatesClientOptionsFromExactArguments() throws {
         arguments: ["submit", "--binding", "echo", "--reason", "Inspect", "--"] + arguments,
         workingDirectory: "/project with spaces"
     )
-    guard case .submit(let binding, let named, let forwarded, let directory, let reason, let receipt, _, _, _) = command else {
+    guard case .submit(let binding, let named, let forwarded, let directory, let reason, let receipt, _, _, _, let interactive) = command
+    else {
         Issue.record("Expected a submission")
         return
     }
@@ -23,6 +24,7 @@ func submitSeparatesClientOptionsFromExactArguments() throws {
     #expect(directory == "/project with spaces")
     #expect(reason == "Inspect")
     #expect(receipt == nil)
+    #expect(interactive == false)
 }
 
 @Test
@@ -211,6 +213,100 @@ private func structured(_ response: [String: Any]) throws -> [String: Any] {
         try Command(arguments: ["submit", "--reason", "Plan"], workingDirectory: "/work")
     }
     #expect(missing?.localizedDescription == "Submit requires --reason and at least one of --binding and --command.")
+}
+
+@Test func interactiveRequestsAreDiscoverableAndForwardedWithoutGrant() throws {
+    let command = try Command(
+        arguments: [
+            "submit",
+            "--binding",
+            "gh",
+            "--reason",
+            "Enter locally",
+            "--interactive",
+            "--",
+            "secret",
+            "set",
+            "EXAMPLE",
+            "--interactive",
+        ],
+        workingDirectory: "/work"
+    )
+    #expect(command == .submit(binding: "gh", command: nil, arguments: ["secret", "set", "EXAMPLE", "--interactive"],
+                               directory: "/work", reason: "Enter locally", receipt: nil, interactive: true))
+    let sent = Mutex<[SubmitRequest]>([])
+    let client = Client { request in
+        if case .submit(let submission) = request { sent.withLock { $0.append(submission) } }
+        return .failure(IPCFailure(code: .unknownBinding, message: "Choose a binding."))
+    }
+    var server = MCPServer(client: client, environment: [:])
+    _ = try response(&server, "initialize", params: initialization("test"))
+    let reply = try response(&server, "tools/list")
+    let tools = try #require(reply["tools"] as? [[String: Any]])
+    let schema = try #require(tools.first?["inputSchema"] as? [String: Any])
+    let properties = try #require(schema["properties"] as? [String: [String: Any]])
+    #expect(properties["interactive"]?["type"] as? String == "boolean")
+    let arguments: [String: Any] = ["binding": "gh", "arguments": ["secret", "set", "EXAMPLE"],
+                                    "directory": "/work", "reason": "Enter locally", "interactive": true]
+    _ = try response(&server, "tools/call", params: ["name": "submit", "arguments": arguments])
+    let submission = try #require(sent.withLock { $0.first })
+    #expect(submission.interactive == true)
+    let invalid = try message(&server, "tools/call", params: ["name": "submit",
+                                                              "arguments": arguments.merging(["interactive": 1], uniquingKeysWith: { $1 })])
+    #expect((invalid["error"] as? [String: Any])?["code"] as? Int == -32602)
+    let grant = client.submit(binding: "gh", arguments: [], directory: "/work", reason: "Enter locally", receipt: nil,
+                              grantMode: .untilSuccess, interactive: true)
+    #expect(grant.error?.code == "invalidRequest")
+    #expect(sent.withLock { $0.count } == 1)
+}
+
+@Test func cliForwardsInteractiveModeAndOmitsOrdinaryMode() async throws {
+    let directory = URL(fileURLWithPath: "/tmp/sf-cli-\(UUID())", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let paths = StagefrightPaths(directory: directory)
+    try paths.prepare()
+    let store = try RequestStore(databaseURL: paths.database)
+    try store.saveBinding(BindingDefinition(id: "fixture", executable: "/bin/echo", executableSHA256: String(repeating: "a", count: 64),
+                                            credential: CredentialBinding(
+                                                keychainAccount: "fixture",
+                                                environmentVariable: "FIXTURE_TOKEN"
+                                            )))
+    let service = RequestService(store: store, inspectExecutable: rejectingCommands) {
+        DirectoryInspection(identity: WorkingDirectoryIdentity(device: 1, inode: 2), effectivePath: $0)
+    }
+    let submissions = Mutex<[SubmitRequest]>([])
+    let server = try UnixSocketServer(socketURL: paths.socket) { request in
+        if case .submit(let submission) = request { submissions.withLock { $0.append(submission) } }
+        return service.handle(request)
+    }
+    for options in [["--interactive"], []] {
+        let arguments = ["submit", "--binding", "fixture", "--reason", "Local fixture"] + options + ["--", "argument"]
+        let output = Pipe()
+        let status = StagefrightCommand.run(arguments: arguments, environment: ["STAGEFRIGHT_STATE_DIR": directory.path],
+                                            workingDirectory: directory.path, output: output.fileHandleForWriting)
+        try output.fileHandleForWriting.close()
+        let reply = try #require(JSONSerialization.jsonObject(with: output.fileHandleForReading.readDataToEndOfFile()) as? [String: Any])
+        let failure = (reply["error"] as? [String: Any])?["message"] as? String ?? ""
+        #expect(status == 0, "\(failure)")
+        #expect(reply["state"] as? String == "pending")
+    }
+    await server.stopAndWait()
+    #expect(submissions.withLock { $0.map(\.interactive) } == [true, nil])
+    let receipt = try RequestReceipt.generate()
+    let explicitFalse = SubmitRequest(
+        binding: "fixture",
+        arguments: [],
+        directory: directory.path,
+        reason: "Fixture",
+        receipt: receipt,
+        interactive: false
+    )
+    let encoded = try JSONEncoder().encode(IPCRequest.submit(explicitFalse))
+    let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    #expect(object["interactive"] == nil)
+    #expect(try JSONDecoder().decode(IPCRequest.self, from: encoded) == .submit(explicitFalse))
+    let providedFalse = try JSONSerialization.data(withJSONObject: object.merging(["interactive": false], uniquingKeysWith: { $1 }))
+    #expect(try JSONDecoder().decode(IPCRequest.self, from: providedFalse) == .submit(explicitFalse))
 }
 
 @Test func mcpSubmitPassesTheCommandAndRequiresABindingOrCommand() throws {

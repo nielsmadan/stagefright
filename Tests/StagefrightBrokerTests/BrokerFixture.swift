@@ -16,13 +16,15 @@ struct BrokerFixture {
     init(
         directory: URL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
         credentials: any CredentialStorage = FixtureCredentials(),
-        runner: RunnerConfiguration = RunnerConfiguration()
+        runner: RunnerConfiguration = RunnerConfiguration(),
+        terminalLauncher: TerminalLauncher? = nil
     ) throws {
         self.paths = StagefrightPaths(directory: directory)
         try paths.prepare()
         self.store = try RequestStore(databaseURL: paths.database)
         self.credentials = credentials
-        self.broker = CredentialBroker(store: store, credentials: credentials, runner: runner)
+        self.broker = CredentialBroker(store: store, credentials: credentials, runner: runner, terminalLauncher: terminalLauncher,
+                                       terminalHandoffDirectory: paths.directory)
     }
 
     var directory: URL { paths.directory }
@@ -60,7 +62,8 @@ struct BrokerFixture {
         binding: String? = "fixture",
         command: String? = nil,
         arguments: [String] = [],
-        directory: String? = nil
+        directory: String? = nil,
+        interactive: Bool? = nil
     ) throws -> (RequestResult, String) {
         let receipt = try RequestReceipt.generate()
         let request = SubmitRequest(
@@ -69,7 +72,7 @@ struct BrokerFixture {
             arguments: arguments,
             directory: directory ?? self.directory.path,
             reason: "Exercise the approved command",
-            receipt: receipt
+            receipt: receipt, interactive: interactive
         )
         let service = RequestService(
             store: store, inspectExecutable: CredentialBroker.inspectExecutable,

@@ -9,12 +9,13 @@ Use the same Swift, macOS SDK and Just installation as the app. Run these comman
 ```sh
 just workbench                       # Open the selected request
 just workbench inbox.long            # Start at the long command
+just workbench inbox.interactive     # Inspect an interactive approval
 just workbench notifications.denied   # Inspect permission guidance
 just workbench-list                  # Print the inventory as JSON
 just workbench --check               # Compile and verify IDs and source paths
 ```
 
-Use the **Preview** picker to switch states, and **Appearance** for system, light or dark. In a populated inbox, select either row and scroll the exact arguments. Use `inbox.retired` to see a request whose binding was removed. In `inbox.result`, click the latest result to inspect a failed command. In the denial preview, edit the suggested reason. Closing the draft returns to the inbox. The notification switch exercises a simulated permission result. Changes last for the current scenario.
+Use the **Preview** picker to switch states, and **Appearance** for system, light or dark. In a populated inbox, select either row and scroll the exact arguments. Use `inbox.retired` to see a request whose binding was removed. In `inbox.result`, click the latest result to inspect a failed command. `inbox.interactive` shows an interactive approval and `inbox.interactive-result` shows its status-only result. In the denial preview, edit the suggested reason. Closing the draft returns to the inbox. The notification switch exercises a simulated permission result. Changes last for the current scenario.
 
 Each surface in [the inventory](../../design/catalog.json) has a stable ID, source path, runnable state IDs, and outstanding coverage. For example, this prints the source and state IDs for the inbox:
 

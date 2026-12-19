@@ -30,9 +30,20 @@ package enum WorkbenchFixtures {
                              score: example.score, automaticScore: example.automaticScore)
     }
 
-    package static func requests(long: Bool, assessing: Bool, denial: Bool, grantMode: GrantMode? = nil) -> [RequestRecord] {
-        let reason = "The change has been verified on staging. Close the tracking issue with a summary."
-        let assessment = RequestScore(risk: .medium, recommendation: .review, rationale: "Confirm the issue number before closing it.")
+    package static var interactiveResult: RequestRecord {
+        let example = requests(long: false, assessing: false, denial: false, interactive: true)[0]
+        return RequestRecord(request: example.request, state: .succeeded,
+                             completion: .execution(.init(termination: .exited(status: 0), outputCaptured: false)),
+                             score: example.score, automaticScore: example.automaticScore)
+    }
+
+    package static func requests(long: Bool, assessing: Bool, denial: Bool, grantMode: GrantMode? = nil,
+                                 interactive: Bool = false) -> [RequestRecord] {
+        let reason = interactive ? "Set the deployment secret. The reviewer will enter its value in the terminal."
+            : "The change has been verified on staging. Close the tracking issue with a summary."
+        let assessment = RequestScore(risk: .medium, recommendation: .review,
+                                      rationale: interactive ? "Confirm the repository and secret name." :
+                                          "Confirm the issue number before closing it.")
         let inactive = ScoreState(revision: 0, completion: nil, model: nil, denialSuggestion: nil)
         let score = ScoreState(
             revision: 1,
@@ -47,7 +58,8 @@ package enum WorkbenchFixtures {
             rationale: suggestion,
             denialReason: suggestion
         )), model: "fixture-model", denialSuggestion: suggestion)
-        let args = ["issue", "close", "42", "--comment", "Verified on staging."]
+        let args = interactive ? ["secret", "set", "DEPLOY_TOKEN", "--repo", "example/project"]
+            : ["issue", "close", "42", "--comment", "Verified on staging."]
         let examples: [(String, ConfiguredBinding, [String], String)] = [
             (
                 "00000000-0000-4000-8000-000000000001",
@@ -64,7 +76,7 @@ package enum WorkbenchFixtures {
                 directory: "/workspace/example", effectiveDirectory: "/workspace/example", reason: reason,
                 codexThreadID: nil, workingDirectoryIdentity: .init(device: 1, inode: 42),
                 submittedAt: Date(timeIntervalSince1970: 1_700_000_000),
-                grantMode: grantMode
+                grantMode: grantMode, interactive: interactive && binding.id == gh.id
             )
             return RequestRecord(
                 request: snapshot,

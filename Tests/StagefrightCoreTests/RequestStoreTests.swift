@@ -293,6 +293,7 @@ private enum ReviewEdit: CaseIterable {
     case argumentBytes
     case directoryIdentity
     case bindingRevision
+    case executionMode
 
     func apply(to database: SQLiteDatabase, id: UUID, revision: Int) throws {
         let row = SQLiteValue.text(id.uuidString)
@@ -313,6 +314,11 @@ private enum ReviewEdit: CaseIterable {
             )
         case .bindingRevision:
             try database.write("UPDATE requests SET binding_revision = ? WHERE id = ?", [.integer(Int64(revision)), row])
+        case .executionMode:
+            try database.write(
+                "UPDATE requests SET submission = CAST(json_set(CAST(submission AS TEXT), '$.interactive', json('true')) AS BLOB) WHERE id = ?",
+                [row]
+            )
         }
     }
 }

@@ -48,6 +48,7 @@ final class ReviewModel {
     private(set) var denialDraft: DenialDraft?
     private(set) var presentedResult: RequestRecord?
     private(set) var isPreview = false
+    private(set) var interactiveCommandActive = false
     private(set) var scoring: ScoringController?
     private var deciding: Set<UUID> = []
     private var isReviewing = true
@@ -147,6 +148,7 @@ final class ReviewModel {
 
     func canApprove(_ presentation: ReviewSelection.Presentation) -> Bool {
         guard canAct(on: presentation, requiresEnd: true), let selected else { return false }
+        if selected.request.interactive, interactiveCommandActive { return false }
         return bindingProblem(for: selected.request) == nil
     }
 
@@ -186,7 +188,7 @@ final class ReviewModel {
     }
 
     func prepareRule(_ presentation: ReviewSelection.Presentation) {
-        guard canApprove(presentation) else { return }
+        guard canApprove(presentation), selected?.request.interactive == false else { return }
         ruleDraft = selected?.request
     }
 
@@ -258,6 +260,7 @@ final class ReviewModel {
 
     private func refreshQueue() {
         guard let runtime else { return }
+        interactiveCommandActive = runtime.broker.interactiveCommandActive
         do {
             let previous = selected?.request
             let pending = try runtime.store.queue()

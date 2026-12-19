@@ -270,10 +270,11 @@ public final class RequestStore: Sendable {
                     throw RequestStoreError.invalidRequest("That grant key already belongs to another request.")
                 }
                 let id = UUID()
-                let submission = try JSONEncoder().encode(StoredSubmission(
+                let stored = StoredSubmission(
                     request, identity: workingDirectoryIdentity, effectiveDirectory: effectiveDirectory,
                     executable: executable, origin: origin
-                ))
+                )
+                let submission = try JSONEncoder().encode(stored)
                 try database.write(
                     """
                     INSERT INTO requests (id, receipt_digest, binding, binding_revision, submission, submitted_at, grant_seed_digest)
@@ -285,16 +286,12 @@ public final class RequestStore: Sendable {
                 if request.codexEnvironment != nil {
                     try database.write("INSERT INTO codex_notices (request_id) VALUES (?)", [.text(id.uuidString)])
                 }
-                if request.grantMode == nil, onAutoApproval != nil, acceptingRules.load(ordering: .relaxed),
-                   let authority = authority.withLock({ $0 }) {
-                    let snapshot = RequestSnapshot(
-                        id: id, binding: binding, executable: executable, origin: origin,
-                        startedAs: executable.startName(for: request.command), arguments: request.arguments,
-                        directory: request.directory, effectiveDirectory: effectiveDirectory, reason: request.reason,
-                        codexThreadID: request.codexThreadID, workingDirectoryIdentity: workingDirectoryIdentity,
-                        submittedAt: Date(timeIntervalSince1970: submittedAt.timeIntervalSince1970),
-                        grantHandleDigest: request.grantHandle.map(RequestReceipt.digest),
-                        approvalSession: ApprovalSession(threadID: request.codexThreadID, key: request.sessionKey)
+                if request.interactive != true, request.grantMode == nil, onAutoApproval != nil,
+                   acceptingRules.load(ordering: .relaxed), let authority = authority.withLock({ $0 }) {
+                    let snapshot = stored.snapshot(
+                        id: id,
+                        binding: binding,
+                        submittedAt: Date(timeIntervalSince1970: submittedAt.timeIntervalSince1970)
                     )
                     if let matched = try Self.matchRule(snapshot, at: clock(), authority: authority, database: database) {
                         let model = ruleAssessmentModel.withLock { $0 }
@@ -470,7 +467,7 @@ public final class RequestStore: Sendable {
                       current.approvalRuleID == ruleID else {
                     return (nil, nil)
                 }
-                guard current.request == reviewed else {
+                guard current.request == reviewed, !reviewed.interactive || ruleID == nil else {
                     if let seed = approvedSeeds.withLock({ $0.removeValue(forKey: reviewed.id) }) {
                         try database.write("DELETE FROM approval_rules WHERE id = ?", [.text(seed.id.uuidString)])
                     }
@@ -539,7 +536,8 @@ public final class RequestStore: Sendable {
     @discardableResult
     public func finish(_ claim: ExecutionClaim, with result: ExecutionResult) throws -> Bool {
         let state: RequestState = result.succeeded ? .succeeded : .failed
-        return try finish(claim, state: state, with: .execution(result.bounded))
+        let stored = claim.request.interactive ? ExecutionResult(termination: result.termination, outputCaptured: false) : result.bounded
+        return try finish(claim, state: state, with: .execution(stored))
     }
 
     @discardableResult
@@ -890,17 +888,7 @@ public final class RequestStore: Sendable {
         } else {
             nil
         }
-        let executable = stored.executable ?? binding.definition.primaryExecutable
-        let origin = stored.origin ?? .primary
-        let startedAs = executable.startName(for: stored.command)
-        let snapshot = RequestSnapshot(
-            id: result.id, binding: binding, executable: executable,
-            origin: origin, startedAs: startedAs, arguments: stored.arguments, directory: stored.directory,
-            effectiveDirectory: stored.effectiveDirectory,
-            reason: stored.reason, codexThreadID: stored.codexThreadID, workingDirectoryIdentity: stored.directoryIdentity,
-            submittedAt: Date(timeIntervalSince1970: row.real(6)), grantMode: stored.grantMode,
-            grantHandleDigest: stored.grantHandleDigest, approvalSession: stored.approvalSession
-        )
+        let snapshot = stored.snapshot(id: result.id, binding: binding, submittedAt: Date(timeIntervalSince1970: row.real(6)))
         return RequestRecord(
             request: snapshot,
             state: result.state,
@@ -959,7 +947,7 @@ public final class RequestStore: Sendable {
                 try createCodexNotices(database)
             case 2:
                 try createCodexNotices(database)
-            case 3, 4, 5, 6, 7:
+            case 3, 4, 5, 6, 7, 8:
                 break
             case .some(let version):
                 throw RequestStoreError.unsupportedSchema(version)
@@ -982,16 +970,11 @@ public final class RequestStore: Sendable {
                     """)
             }
             if let version, version < 7 {
-                try database.execute("""
-                    ALTER TABLE approval_rules ADD COLUMN grant_digest BLOB;
-                    CREATE UNIQUE INDEX approval_rules_grant ON approval_rules(grant_digest) WHERE grant_digest IS NOT NULL;
-                    ALTER TABLE requests ADD COLUMN grant_seed_digest BLOB;
-                    CREATE UNIQUE INDEX requests_grant_seeds ON requests(grant_seed_digest) WHERE grant_seed_digest IS NOT NULL;
-                    CREATE INDEX requests_grant_attempts ON requests(approval_rule) WHERE state IN ('approved','running');
-                    DROP INDEX approval_rules_binding;
-                    CREATE INDEX approval_rules_binding ON approval_rules(binding, revision) WHERE grant_digest IS NULL;
-                    PRAGMA user_version=7;
-                    """)
+                try addGrantColumns(database)
+            }
+            if let version, version < 8 {
+                // Older apps cannot safely interpret interactive approvals.
+                try database.execute("PRAGMA user_version=8;")
             }
         }
     }
@@ -1020,6 +1003,19 @@ public final class RequestStore: Sendable {
             PRAGMA user_version=3;
             """)
     }
+
+    private static func addGrantColumns(_ database: SQLiteDatabase) throws {
+        try database.execute("""
+            ALTER TABLE approval_rules ADD COLUMN grant_digest BLOB;
+            CREATE UNIQUE INDEX approval_rules_grant ON approval_rules(grant_digest) WHERE grant_digest IS NOT NULL;
+            ALTER TABLE requests ADD COLUMN grant_seed_digest BLOB;
+            CREATE UNIQUE INDEX requests_grant_seeds ON requests(grant_seed_digest) WHERE grant_seed_digest IS NOT NULL;
+            CREATE INDEX requests_grant_attempts ON requests(approval_rule) WHERE state IN ('approved','running');
+            DROP INDEX approval_rules_binding;
+            CREATE INDEX approval_rules_binding ON approval_rules(binding, revision) WHERE grant_digest IS NULL;
+            PRAGMA user_version=7;
+            """)
+    }
 }
 
 private extension ScoreKind {
@@ -1046,6 +1042,7 @@ private struct StoredSubmission: Codable {
     let automaticMatch: Bool?
     let executable: PinnedExecutable?
     let origin: CommandOrigin?
+    let interactive: Bool?
 
     var isAutomaticMatch: Bool { automaticMatch == true }
 
@@ -1054,6 +1051,7 @@ private struct StoredSubmission: Codable {
         executable: PinnedExecutable, origin: CommandOrigin
     ) {
         self.grantMode = request.grantMode
+        self.interactive = request.interactive == true ? true : nil
         self.grantHandleDigest = request.grantHandle.map(RequestReceipt.digest)
         self.command = request.command
         self.automaticMatch = request.binding == nil
@@ -1070,7 +1068,8 @@ private struct StoredSubmission: Codable {
     }
 
     func matches(_ request: SubmitRequest) -> Bool {
-        grantMode == request.grantMode && grantHandleDigest == request.grantHandle.map(RequestReceipt.digest)
+        (interactive == true) == (request.interactive == true)
+            && grantMode == request.grantMode && grantHandleDigest == request.grantHandle.map(RequestReceipt.digest)
             && command.map { Data($0.utf8) } == request.command.map { Data($0.utf8) }
             && directory.utf8.elementsEqual(request.directory.utf8)
             && reason.utf8.elementsEqual(request.reason.utf8)
@@ -1079,6 +1078,17 @@ private struct StoredSubmission: Codable {
             && codexEnvironment == request.codexEnvironment
             && arguments.count == request.arguments.count
             && zip(arguments, request.arguments).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+    }
+
+    func snapshot(id: UUID, binding: BindingVersion, submittedAt: Date) -> RequestSnapshot {
+        let program = executable ?? binding.definition.primaryExecutable
+        return RequestSnapshot(
+            id: id, binding: binding, executable: program, origin: origin ?? .primary,
+            startedAs: program.startName(for: command), arguments: arguments, directory: directory,
+            effectiveDirectory: effectiveDirectory, reason: reason, codexThreadID: codexThreadID,
+            workingDirectoryIdentity: directoryIdentity, submittedAt: submittedAt, grantMode: grantMode,
+            grantHandleDigest: grantHandleDigest, approvalSession: approvalSession, interactive: interactive == true
+        )
     }
 }
 
@@ -1114,6 +1124,9 @@ private func validate(_ binding: BindingDefinition) throws {
 }
 
 private func validate(_ request: SubmitRequest) throws {
+    if request.interactive == true, request.grantMode != nil || request.grantHandle != nil {
+        throw RequestStoreError.invalidRequest("Interactive commands require one-time review and cannot request or reuse grants.")
+    }
     if let handle = request.grantHandle {
         guard RequestReceipt.isValid(handle),
               handle != request.receipt else { throw RequestStoreError.invalidRequest("Invalid grant handle.") }

@@ -18,7 +18,8 @@ let package = Package(
     targets: [
         .systemLibrary(name: "CSQLite"),
         .systemLibrary(name: "CRemovefile"),
-        .target(name: "StagefrightCore", dependencies: ["CSQLite"]),
+        .target(name: "CStagefrightTerminal"),
+        .target(name: "StagefrightCore", dependencies: ["CSQLite", "CStagefrightTerminal"]),
         .target(name: "StagefrightBroker", dependencies: ["StagefrightCore", "CRemovefile"]),
         .target(name: "StagefrightClient", dependencies: ["StagefrightCore"]),
         .executableTarget(
@@ -34,9 +35,9 @@ let package = Package(
             resources: [.process("Resources")],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
-        .executableTarget(name: "stagefright", dependencies: ["StagefrightClient"]),
+        .executableTarget(name: "stagefright", dependencies: ["StagefrightClient", "CStagefrightTerminal"]),
         .testTarget(name: "StagefrightCoreTests", dependencies: ["StagefrightCore"]),
-        .testTarget(name: "StagefrightBrokerTests", dependencies: ["StagefrightCore", "StagefrightBroker"]),
+        .testTarget(name: "StagefrightBrokerTests", dependencies: ["StagefrightCore", "StagefrightBroker", "CStagefrightTerminal"]),
         .testTarget(name: "StagefrightClientTests", dependencies: ["StagefrightCore", "StagefrightClient"]),
         .testTarget(name: "StagefrightAppTests", dependencies: [
             "StagefrightApp", "StagefrightCore", "StagefrightBroker", .product(name: "Camlock", package: "camlock"),

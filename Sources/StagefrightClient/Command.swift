@@ -38,10 +38,21 @@ public enum StagefrightCommand {
                 try writeLine(help, to: output)
             case .receipt:
                 try writeLine(RequestReceipt.generate(), to: output)
-            case .submit(let binding, let command, let arguments, let directory, let reason, let receipt, let mode, let handle, let key):
+            case .submit(
+                let binding,
+                let command,
+                let arguments,
+                let directory,
+                let reason,
+                let receipt,
+                let mode,
+                let handle,
+                let key,
+                let interactive
+            ):
                 return try write(client.submit(
                     binding: binding, command: command, arguments: arguments, directory: directory, reason: reason,
-                    receipt: receipt, grantMode: mode, grantHandle: handle, grantKey: key
+                    receipt: receipt, grantMode: mode, grantHandle: handle, grantKey: key, interactive: interactive
                 ), to: output)
             case .result(let receipt):
                 return try write(client.result(receipt: receipt), to: output)
@@ -49,6 +60,8 @@ public enum StagefrightCommand {
                 let sessionKey = try keyFile.map { try SessionKeyFile.read(path: $0) }
                 var server = MCPServer(client: client, environment: environment, sessionKey: sessionKey)
                 try server.run(input: input, output: output)
+            case .terminalRelay(let path, let ticketFile):
+                try LocalTerminalRelay.run(socketURL: URL(fileURLWithPath: path), ticketFile: ticketFile, environment: environment)
             }
             return 0
         } catch let failure {
@@ -62,13 +75,15 @@ public enum StagefrightCommand {
 
         Usage:
           stagefright submit (--binding ID | --command NAME|PATH | both) --reason TEXT
-                             [--directory PATH] [--receipt TOKEN] [--request-grant MODE [--grant-key KEY] | --grant-handle HANDLE] -- [ARG ...]
+                             [--directory PATH] [--receipt TOKEN] [--interactive | --request-grant MODE [--grant-key KEY] | --grant-handle HANDLE] -- [ARG ...]
           stagefright result TOKEN
           stagefright receipt
           stagefright mcp [--session-key-file PATH]
           stagefright --help
 
         Submit returns JSON with a receipt and the current state without waiting for review.
+        --interactive asks the reviewer to run the command in a local terminal. The receipt
+        reports the outcome, and the terminal session stays local to the reviewer.
         Request until-success or a duration such as 5m or 6h. Reuse the returned grantHandle
         with a fresh receipt for each new attempt after approval. To replay a grant request,
         use its original receipt and pass its original handle as --grant-key.
@@ -99,10 +114,12 @@ enum Command: Equatable {
         receipt: String?,
         grantMode: GrantMode? = nil,
         grantHandle: String? = nil,
-        grantKey: String? = nil
+        grantKey: String? = nil,
+        interactive: Bool = false
     )
     case result(String)
     case mcp(keyFile: String?)
+    case terminalRelay(socket: String, ticketFile: String)
 
     init(arguments: [String], workingDirectory: String) throws {
         guard let name = arguments.first else {
@@ -119,7 +136,13 @@ enum Command: Equatable {
         case "submit":
             var remaining = options
             var values: [String: String] = [:]
+            var interactive = false
             while let flag = remaining.popFirst(), flag != "--" {
+                if flag == "--interactive" {
+                    guard !interactive else { throw Usage("Use --interactive only once.") }
+                    interactive = true
+                    continue
+                }
                 guard ["--binding", "--command", "--reason", "--directory", "--receipt", "--request-grant", "--grant-handle", "--grant-key"]
                     .contains(flag) else {
                     throw Usage("Use -- before command arguments.")
@@ -136,7 +159,7 @@ enum Command: Equatable {
                 binding: values["--binding"], command: values["--command"], arguments: Array(remaining),
                 directory: values["--directory"] ?? workingDirectory,
                 reason: reason, receipt: values["--receipt"], grantMode: try values["--request-grant"].map(GrantMode.init),
-                grantHandle: values["--grant-handle"], grantKey: values["--grant-key"]
+                grantHandle: values["--grant-handle"], grantKey: values["--grant-key"], interactive: interactive
             )
         case "receipt" where options.isEmpty:
             self = .receipt
@@ -146,6 +169,8 @@ enum Command: Equatable {
             self = .mcp(keyFile: nil)
         case "mcp" where options.count == 2 && options.first == "--session-key-file":
             self = .mcp(keyFile: options.last)
+        case "--internal-terminal-relay" where options.count == 2 && options.first?.hasPrefix("/") == true:
+            self = .terminalRelay(socket: options[options.startIndex], ticketFile: options[options.index(after: options.startIndex)])
         case "result":
             throw Usage("Result requires one receipt.")
         default:

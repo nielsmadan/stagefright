@@ -13,18 +13,24 @@ struct PrivateCommandHome {
     private let device: dev_t
     private let inode: ino_t
 
-    init() throws {
-        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
-        guard length > 0 else { throw CredentialBrokerError.launch(errno) }
-        var buffer = [CChar](repeating: 0, count: length)
-        let temporaryDirectory = try buffer.withUnsafeMutableBufferPointer {
-            let count = confstr(_CS_DARWIN_USER_TEMP_DIR, $0.baseAddress, $0.count)
-            guard count > 0, count <= $0.count, let path = String(validatingCString: $0.baseAddress!),
-                  path.hasPrefix("/") else { throw CredentialBrokerError.launch(EINVAL) }
-            return path
+    init(parent: URL? = nil, prefix: String = "stagefright-home") throws {
+        let directory: URL
+        if let parent {
+            try StagefrightPaths(directory: parent).prepare()
+            directory = parent
+        } else {
+            let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+            guard length > 0 else { throw CredentialBrokerError.launch(errno) }
+            var buffer = [CChar](repeating: 0, count: length)
+            let temporaryDirectory = try buffer.withUnsafeMutableBufferPointer {
+                let count = confstr(_CS_DARWIN_USER_TEMP_DIR, $0.baseAddress, $0.count)
+                guard count > 0, count <= $0.count, let path = String(validatingCString: $0.baseAddress!),
+                      path.hasPrefix("/") else { throw CredentialBrokerError.launch(EINVAL) }
+                return path
+            }
+            directory = URL(fileURLWithPath: temporaryDirectory, isDirectory: true)
         }
-        let template = URL(fileURLWithPath: temporaryDirectory, isDirectory: true)
-            .appendingPathComponent("stagefright-home.XXXXXX").path
+        let template = directory.appendingPathComponent(prefix + ".XXXXXX").path
         var name = Array(template.utf8CString)
         let path = try name.withUnsafeMutableBufferPointer {
             guard let created = mkdtemp($0.baseAddress) else { throw CredentialBrokerError.launch(errno) }

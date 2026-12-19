@@ -1,10 +1,43 @@
 import Foundation
 import Security
 @testable import StagefrightApp
+import StagefrightBroker
 import StagefrightCore
+import Synchronization
 import Testing
 
 #if DEBUG
+@Test(.timeLimit(.minutes(1)))
+@MainActor
+func interactiveReviewUsesTheRuntimeLauncherAndReturnsItsOutcome() async throws {
+    let fixture = try RuntimeFixture()
+    defer { fixture.remove() }
+    let openings = Mutex(0)
+    let opener = try TerminalLauncher(helperURL: URL(fileURLWithPath: "/bin/echo")) { _, completion in
+        openings.withLock { $0 += 1 }
+        completion(false)
+    }
+    let runtime = try fixture.start(terminalLauncher: opener)
+    try fixture.bind(using: runtime)
+    let submitted = try fixture.submit("prompt", interactive: true)
+    let model = ReviewModel()
+    model.connect(runtime)
+    let presentation = try #require(model.selection.presentation)
+    model.setPresented(true, for: presentation)
+    model.setEndVisible(true, for: presentation)
+    #expect(model.selected?.request.interactive == true)
+    model.prepareRule(presentation)
+    #expect(model.ruleDraft == nil)
+    let decision = try #require(model.approve(presentation))
+    await decision.value
+    let result = try fixture.result(submitted.receipt)
+    #expect(result.completion == .execution(ExecutionResult(
+        termination: .notStarted(message: CredentialBrokerError.terminalUnavailable.localizedDescription), outputCaptured: false
+    )))
+    #expect(openings.withLock { $0 } == 1)
+    await runtime.beginShutdown().value
+}
+
 @Test(.timeLimit(.minutes(1)))
 @MainActor
 func grantDecisionRunsOneReleaseAttemptAtATime() async throws {
@@ -287,11 +320,11 @@ struct RuntimeFixture {
         self.client = UnixSocketClient(socketURL: paths.socket)
     }
 
-    func start() throws -> StagefrightRuntime {
+    func start(terminalLauncher: TerminalLauncher? = nil) throws -> StagefrightRuntime {
         try StagefrightRuntime(environment: [
             "STAGEFRIGHT_STATE_DIR": paths.directory.path,
             "STAGEFRIGHT_QA": "1",
-        ])
+        ], terminalLauncher: terminalLauncher)
     }
 
     func remove() {
@@ -312,7 +345,8 @@ struct RuntimeFixture {
                                        attachedExecutables: attached)
     }
 
-    func submit(_ argument: String, command: String? = nil, directory: String? = nil) throws -> (result: RequestResult, receipt: String) {
+    func submit(_ argument: String, command: String? = nil, directory: String? = nil,
+                interactive: Bool? = nil) throws -> (result: RequestResult, receipt: String) {
         let receipt = try RequestReceipt.generate()
         let request = SubmitRequest(
             binding: "fixture",
@@ -320,7 +354,8 @@ struct RuntimeFixture {
             arguments: [argument],
             directory: directory ?? paths.directory.path,
             reason: "Run an isolated fixture",
-            receipt: receipt
+            receipt: receipt,
+            interactive: interactive
         )
         return (try call(.submit(request)), receipt)
     }

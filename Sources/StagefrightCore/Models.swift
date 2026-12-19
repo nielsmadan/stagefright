@@ -192,9 +192,10 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
     public let grantMode: GrantMode?
     public let grantHandle: String?
     public let sessionKey: String?
+    public let interactive: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case grantMode, grantHandle, sessionKey, binding, command, arguments, directory, reason, receipt, codexEnvironment
+        case grantMode, grantHandle, sessionKey, binding, command, arguments, directory, reason, receipt, codexEnvironment, interactive
         case codexThreadID = "codexThreadId"
     }
 
@@ -207,7 +208,7 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
         receipt: String,
         codexThreadID: UUID? = nil,
         codexEnvironment: CodexRoutingEnvironment? = nil,
-        sessionKey: String? = nil, grantMode: GrantMode? = nil, grantHandle: String? = nil
+        sessionKey: String? = nil, grantMode: GrantMode? = nil, grantHandle: String? = nil, interactive: Bool? = nil
     ) {
         self.binding = binding
         self.command = command
@@ -220,6 +221,25 @@ public struct SubmitRequest: Codable, Equatable, Sendable {
         self.grantMode = grantMode
         self.grantHandle = grantHandle
         self.sessionKey = sessionKey
+        self.interactive = interactive == true ? true : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            binding: try fields.decodeIfPresent(String.self, forKey: .binding),
+            command: try fields.decodeIfPresent(String.self, forKey: .command),
+            arguments: try fields.decode([String].self, forKey: .arguments),
+            directory: try fields.decode(String.self, forKey: .directory),
+            reason: try fields.decode(String.self, forKey: .reason),
+            receipt: try fields.decode(String.self, forKey: .receipt),
+            codexThreadID: try fields.decodeIfPresent(UUID.self, forKey: .codexThreadID),
+            codexEnvironment: try fields.decodeIfPresent(CodexRoutingEnvironment.self, forKey: .codexEnvironment),
+            sessionKey: try fields.decodeIfPresent(String.self, forKey: .sessionKey),
+            grantMode: try fields.decodeIfPresent(GrantMode.self, forKey: .grantMode),
+            grantHandle: try fields.decodeIfPresent(String.self, forKey: .grantHandle),
+            interactive: try fields.decodeIfPresent(Bool.self, forKey: .interactive)
+        )
     }
 }
 
@@ -307,6 +327,7 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
     public internal(set) var grantMode: GrantMode?
     package var grantHandleDigest: Data?
     public internal(set) var approvalSession: ApprovalSession?
+    public internal(set) var interactive = false
 
     public var distinctSubmittedDirectory: String? {
         effectiveDirectory?.utf8.elementsEqual(directory.utf8) == true ? nil : directory
@@ -321,6 +342,7 @@ public struct RequestSnapshot: Equatable, Identifiable, Sendable {
             && lhs.directory.utf8.elementsEqual(rhs.directory.utf8)
             && lhs.effectiveDirectory.map { Data($0.utf8) } == rhs.effectiveDirectory.map { Data($0.utf8) }
             && lhs.reason.utf8.elementsEqual(rhs.reason.utf8)
+            && lhs.interactive == rhs.interactive
             && lhs.grantMode == rhs.grantMode && lhs.grantHandleDigest == rhs.grantHandleDigest
             && lhs.codexThreadID == rhs.codexThreadID && lhs.approvalSession == rhs.approvalSession
             && lhs.workingDirectoryIdentity == rhs.workingDirectoryIdentity && lhs.submittedAt == rhs.submittedAt
@@ -351,23 +373,26 @@ public struct ExecutionResult: Codable, Equatable, Sendable {
     public let stderr: String
     public let stdoutTruncated: Bool
     public let stderrTruncated: Bool
+    public let outputCaptured: Bool?
 
     public init(
         termination: ExecutionTermination,
         stdout: String = "",
         stderr: String = "",
         stdoutTruncated: Bool = false,
-        stderrTruncated: Bool = false
+        stderrTruncated: Bool = false,
+        outputCaptured: Bool? = nil
     ) {
         if case .notStarted(let message) = termination {
             self.termination = .notStarted(message: boundedUTF8(message, to: StagefrightLimits.reasonBytes))
         } else {
             self.termination = termination
         }
-        self.stdout = boundedUTF8(stdout, to: StagefrightLimits.outputBytes)
-        self.stderr = boundedUTF8(stderr, to: StagefrightLimits.outputBytes)
-        self.stdoutTruncated = stdoutTruncated || self.stdout.utf8.count < stdout.utf8.count
-        self.stderrTruncated = stderrTruncated || self.stderr.utf8.count < stderr.utf8.count
+        self.outputCaptured = outputCaptured
+        self.stdout = outputCaptured == false ? "" : boundedUTF8(stdout, to: StagefrightLimits.outputBytes)
+        self.stderr = outputCaptured == false ? "" : boundedUTF8(stderr, to: StagefrightLimits.outputBytes)
+        self.stdoutTruncated = outputCaptured != false && (stdoutTruncated || self.stdout.utf8.count < stdout.utf8.count)
+        self.stderrTruncated = outputCaptured != false && (stderrTruncated || self.stderr.utf8.count < stderr.utf8.count)
     }
 
     public var succeeded: Bool { termination == .exited(status: 0) }
@@ -378,7 +403,8 @@ public struct ExecutionResult: Codable, Equatable, Sendable {
             stdout: stdout,
             stderr: stderr,
             stdoutTruncated: stdoutTruncated,
-            stderrTruncated: stderrTruncated
+            stderrTruncated: stderrTruncated,
+            outputCaptured: outputCaptured
         )
     }
 }

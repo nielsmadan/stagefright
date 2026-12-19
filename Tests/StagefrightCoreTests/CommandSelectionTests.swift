@@ -248,12 +248,13 @@ private func submission(binding: String?, command: String?, receipt: String = ""
     #expect(snapshot.binding == version)
     #expect(snapshot.executable == version.definition.primaryExecutable)
     #expect(snapshot.origin == .primary)
+    #expect(snapshot.interactive == false)
     #expect(try store.existingSubmission(original)?.id == id)
     let database = try SQLiteDatabase.open(url: fixture.paths.database) { _ in }
-    #expect(try database.read("PRAGMA user_version") { $0.integer(0) } == [7])
+    #expect(try database.read("PRAGMA user_version") { $0.integer(0) } == [8])
 
-    try database.execute("PRAGMA user_version=8;")
-    #expect(throws: RequestStoreError.unsupportedSchema(8)) { try fixture.store() }
+    try database.execute("PRAGMA user_version=9;")
+    #expect(throws: RequestStoreError.unsupportedSchema(9)) { try fixture.store() }
 }
 
 @Test func catalogEntriesWithoutAttachedCommandsStillDecode() throws {

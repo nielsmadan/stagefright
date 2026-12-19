@@ -53,6 +53,30 @@ Call the read-only `list_bindings` tool with `{}` to discover available credenti
 
 The `submit` tool takes a `binding`, a `command` or both, an array named `arguments`, an absolute `directory`, a `reason`, and an optional `receipt`. An app that predates commands reports `unsupportedFeature` for a submission with `command`. Save the receipt from its response. The `result` tool takes only that receipt. Callers on hosts other than Codex should look it up when they need the outcome. The helper uses newline-delimited UTF-8 JSON-RPC on stdio, advertises only tools, and does not require the MCP Tasks extension. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
+## Interactive commands
+
+Use `--interactive` when the program needs the reviewer to answer a prompt, enter a secret, or use a terminal interface. The same option works with primary, attached and agent-chosen commands. Pass the exact command and describe what the reviewer should do. For example, with a GitHub binding named `gh` and a repository secret to set, submit this command and let the reviewer enter its value when `gh` prompts.
+
+```sh
+receipt="$("$sf" receipt)"
+"$sf" submit --binding gh --interactive --reason "Set the deploy token using the value entered by the reviewer" \
+  --receipt "$receipt" -- secret set DEPLOY_TOKEN --repo OWNER/REPO
+```
+
+In MCP, pass these arguments to `submit`.
+
+```json
+{
+  "binding": "gh",
+  "arguments": ["secret", "set", "DEPLOY_TOKEN", "--repo", "OWNER/REPO"],
+  "directory": "/path/to/project",
+  "reason": "Set the deploy token using the value entered by the reviewer",
+  "interactive": true
+}
+```
+
+Interactive requests always require fresh human approval. Omit `--request-grant`, `--grant-key` and `--grant-handle` (MCP `requestGrant`, `grantKey` and `grantHandle`). Keep the interactive flag on exact receipt retries. The reviewer chooses **Approve & Open Terminal**, waits for the command's prompt, and enters input locally. Stagefright reports the exit status, signal, deadline, launch failure or unknown outcome through the receipt. Its execution result has `outputCaptured: false`, empty stdout and stderr and clear truncation flags. Terminal apps can retain their own scrollback. Use a new receipt to resubmit an interactive command after a failure. Both the app and helper need a version supporting interactive commands. [Interactive review](review.md#review-an-interactive-command)
+
 ## Temporary grants
 
 Ask for a grant on the first submission. The CLI accepts `--request-grant until-success` or a positive whole duration such as `5m`, `1h`, or `6h`. MCP uses the optional `requestGrant` field on `submit`. Supported units are seconds (`s`), minutes (`m`), hours (`h`), and days (`d`), up to 2,147,483,647 seconds. The reviewer can grant the requested scope and run the command, approve one run, or deny it.
@@ -98,7 +122,7 @@ A new thread, a different key, or a request without the key requires manual revi
 
 ## Codex notices
 
-Stagefright recognizes the Codex MCP client and reads the thread UUID from `tools/call` metadata supplied by the host. Tool arguments cannot set the thread or any callback destination. When a request reaches a terminal state, Stagefright attempts a local `codex queue --thread UUID --message … --resume`. The fixed message has only the display ID and state. Get stdout, stderr, or the denial reason by calling `result` with the original receipt.
+Stagefright recognizes the Codex MCP client and reads the thread UUID from `tools/call` metadata supplied by the host. Tool arguments cannot set the thread or any callback destination. When a request reaches a terminal state, Stagefright attempts a local `codex queue --thread UUID --message … --resume`. The fixed message has only the display ID and state. Use `result` with the original receipt to retrieve completion, captured output for ordinary commands or the denial reason.
 
 The app must be running under the same local home and Codex profile as the MCP host. By default that is `$HOME/.codex`. With a nondefault `CODEX_HOME`, set it when starting the app and forward it to the MCP helper as shown above. A Loadout source can store an explicitly configured absolute profile path from the running app as a literal. The helper's profile hint must match the app's environment before it launches Codex. The helper never selects the queued process's executable, working directory, environment, or remote endpoint.
 

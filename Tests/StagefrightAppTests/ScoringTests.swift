@@ -60,7 +60,8 @@ func automaticScoringStartsBacklogInStableOrderAndFinishesInReverse() async thro
     let existing = ScoreCompletion.scored(RequestScore(risk: .low, recommendation: .approve))
     let ids = try (1 ... 10).map { place in
         let request = try fixture.submit(
-            "request-\(place)", command: place == 4 ? "/bin/cat" : nil, directory: place == 1 ? alias.path : nil
+            "request-\(place)", command: place == 4 ? "/bin/cat" : nil, directory: place == 1 ? alias.path : nil,
+            interactive: place == 4 ? true : nil
         ).result.id
         if place != 1, place != 4 {
             let revision = try #require(try runtime.store.beginScore(request, kind: .automatic, model: "fixture/decision"))
@@ -88,14 +89,16 @@ func automaticScoringStartsBacklogInStableOrderAndFinishesInReverse() async thro
     let payload = try #require(JSONSerialization.jsonObject(with: Data(state.utf8)) as? [String: Any])
     #expect(Set(payload.keys) == [
         "binding", "bindingRevision", "executable", "executableChosenByAgent", "arguments", "directory",
-        "submittedDirectory", "reason",
+        "submittedDirectory", "reason", "interactive",
     ])
+    #expect(payload["interactive"] as? Bool == false)
     #expect(payload["executableChosenByAgent"] as? Bool == false)
     #expect(payload["executable"] as? String == (try runtime.store.request(ids[0])?.request.binding.definition.executable))
     let chosenState = try #require(try requestBody(fourth)["state"] as? String)
     let chosen = try #require(JSONSerialization.jsonObject(with: Data(chosenState.utf8)) as? [String: Any])
     #expect(chosen["executableChosenByAgent"] as? Bool == true)
     #expect(chosen["executable"] as? String == "/bin/cat")
+    #expect(chosen["interactive"] as? Bool == true)
     #expect(payload["arguments"] as? [String] == ["request-1"])
     #expect(payload["binding"] as? String == "fixture")
     let effective = try #require(try runtime.store.request(ids[0])?.request.effectiveDirectory)

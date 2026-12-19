@@ -31,6 +31,13 @@ public enum CredentialBrokerError: Error, Equatable, LocalizedError, Sendable {
     case launch(Int32)
     case ruleRevoked
     case claimUnavailable
+    case terminalUnavailable
+    case terminalAttachmentTimedOut
+    case terminalCancelled
+    case terminalHelperUnavailable
+    case terminalHelperChanged
+    case terminalCredentialVariable
+    case interactiveBusy
 
     public var errorDescription: String? {
         switch self {
@@ -61,6 +68,20 @@ public enum CredentialBrokerError: Error, Equatable, LocalizedError, Sendable {
         case .ruleRevoked: "The auto-approval rule was revoked before launch."
         case .claimUnavailable:
             "Stagefright could not record the command outcome for its execution claim."
+        case .terminalUnavailable:
+            "Stagefright could not open a terminal for this command. Check your default terminal and submit the request again."
+        case .terminalAttachmentTimedOut:
+            "The terminal did not connect. Check your default terminal and submit the request again."
+        case .terminalCancelled:
+            "The interactive session closed before the command started."
+        case .terminalHelperUnavailable:
+            "Stagefright could not verify its bundled terminal helper. Open a trusted Stagefright app bundle."
+        case .terminalHelperChanged:
+            "The bundled terminal helper changed. Relaunch Stagefright from a trusted app bundle."
+        case .terminalCredentialVariable:
+            "TERM is reserved for terminal configuration. Choose a different credential variable for interactive commands."
+        case .interactiveBusy:
+            "Finish the active terminal session before approving another interactive command."
         }
     }
 }
@@ -69,16 +90,22 @@ public final class CredentialBroker: Sendable {
     private let store: RequestStore
     private let credentials: any CredentialStorage
     private let runner: RunnerConfiguration
-    private let bindingsAndLaunch = Mutex<Void>(())
+    private let terminalLauncher: TerminalLauncher?
+    private let terminalHandoffDirectory: URL
+    private let bindingsAndLaunch = NSLock()
     private let acceptingExecutions = Mutex(true)
+    private let interactiveActive = Atomic(false)
     private let executionQueue = DispatchQueue(label: "Stagefright.Execution", qos: .userInitiated)
+    private let interactiveQueue = DispatchQueue(label: "Stagefright.InteractiveExecution", qos: .userInitiated)
 
-    public convenience init(store: RequestStore) {
-        self.init(store: store, credentials: KeychainCredentials(), runner: RunnerConfiguration())
+    public var interactiveCommandActive: Bool { interactiveActive.load(ordering: .acquiring) }
+
+    public convenience init(store: RequestStore, terminalLauncher: TerminalLauncher? = nil) {
+        self.init(store: store, credentials: KeychainCredentials(), terminalLauncher: terminalLauncher)
     }
 
     #if DEBUG
-    public convenience init(store: RequestStore, isolatedKeychainAt url: URL) throws {
+    public convenience init(store: RequestStore, isolatedKeychainAt url: URL, terminalLauncher: TerminalLauncher? = nil) throws {
         var attributes = stat()
         guard url.isFileURL, lstat(url.path, &attributes) == 0,
               attributes.st_mode & S_IFMT == S_IFREG, attributes.st_uid == geteuid() else {
@@ -89,15 +116,21 @@ public final class CredentialBroker: Sendable {
         guard status == errSecSuccess, let keychain else {
             throw CredentialBrokerError.keychain(status)
         }
-        self.init(store: store, credentials: KeychainCredentials(keychain: keychain))
+        self.init(store: store, credentials: KeychainCredentials(keychain: keychain), terminalLauncher: terminalLauncher,
+                  terminalHandoffDirectory: url.deletingLastPathComponent())
     }
     #endif
 
-    init(store: RequestStore, credentials: any CredentialStorage, runner: RunnerConfiguration = RunnerConfiguration()) {
+    init(store: RequestStore, credentials: any CredentialStorage, runner: RunnerConfiguration = RunnerConfiguration(),
+         terminalLauncher: TerminalLauncher? = nil,
+         terminalHandoffDirectory: URL = StagefrightPaths.currentUser.directory.deletingLastPathComponent()
+             .appendingPathComponent("Stagefright Terminal", isDirectory: true)) {
         self.store = store
         self.credentials = credentials
         if let authority = credentials as? any ApprovalRuleAuthority { store.configureRuleAuthority(authority) }
         self.runner = runner
+        self.terminalLauncher = terminalLauncher
+        self.terminalHandoffDirectory = terminalHandoffDirectory
     }
 
     public static func inspectDirectory(_ path: String) throws -> DirectoryInspection {
@@ -139,7 +172,7 @@ public final class CredentialBroker: Sendable {
         let checked = try CheckedExecutable(executable)
         let attached = try attachedExecutables.map(CheckedExecutable.init)
         try Self.validateEnvironmentVariable(environmentVariable)
-        return try bindingsAndLaunch.withLock { _ in
+        return try bindingsAndLaunch.withLock {
             let current = try store.binding(id)
             if let original, original.version != current {
                 throw RequestStoreError.invalidBinding("The binding changed. Reopen it before saving.")
@@ -194,7 +227,7 @@ public final class CredentialBroker: Sendable {
 
     @discardableResult
     public func removeBinding(_ id: String) throws -> Bool {
-        try bindingsAndLaunch.withLock { _ in
+        try bindingsAndLaunch.withLock {
             guard let current = try store.binding(id), try store.removeBinding(id) else { return false }
             try removeToken(for: current)
             return true
@@ -202,8 +235,24 @@ public final class CredentialBroker: Sendable {
     }
 
     public func approveAndExecute(_ reviewed: RequestSnapshot) async throws -> RequestResult? {
-        guard try acceptingExecutions.withLock({ try $0 && store.approve(reviewed) }) else { return nil }
-        return try await onExecutionQueue { [self] in try executeApproved(reviewed) }
+        let approved = try acceptingExecutions.withLock { accepting in
+            guard accepting else { return false }
+            if reviewed.interactive {
+                guard !interactiveCommandActive else { throw CredentialBrokerError.interactiveBusy }
+                interactiveActive.store(true, ordering: .releasing)
+            }
+            var committed = false
+            defer {
+                if reviewed.interactive, !committed { interactiveActive.store(false, ordering: .releasing) }
+            }
+            committed = try store.approve(reviewed)
+            return committed
+        }
+        guard approved else { return nil }
+        defer {
+            if reviewed.interactive { interactiveActive.store(false, ordering: .releasing) }
+        }
+        return try await onExecutionQueue(interactive: reviewed.interactive) { [self] in try executeApproved(reviewed) }
     }
 
     public func grantAndExecute(_ reviewed: RequestSnapshot) async throws -> RequestResult? {
@@ -229,7 +278,7 @@ public final class CredentialBroker: Sendable {
     }
 
     public func revokeRule(_ rule: ApprovalRule) throws {
-        try bindingsAndLaunch.withLock { _ in try store.revokeRule(rule) }
+        try bindingsAndLaunch.withLock { try store.revokeRule(rule) }
     }
 
     public func stopAcceptingExecutions() {
@@ -238,9 +287,12 @@ public final class CredentialBroker: Sendable {
     }
 
     public func waitForActiveExecution() async {
-        await withCheckedContinuation { continuation in
-            executionQueue.async { continuation.resume() }
-        }
+        await drain(executionQueue)
+        await drain(interactiveQueue)
+    }
+
+    private func drain(_ queue: DispatchQueue) async {
+        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
     }
 
     private func execute(_ claim: ExecutionClaim, rule: ApprovalRule?) throws -> RequestResult {
@@ -257,18 +309,35 @@ public final class CredentialBroker: Sendable {
     }
 
     private func run(_ claim: ExecutionClaim, rule: ApprovalRule?) throws -> ExecutionResult? {
+        let terminal: InteractiveTerminal?
+        if claim.request.interactive {
+            guard let terminalLauncher else { throw CredentialBrokerError.terminalHelperUnavailable }
+            try requireActive(claim.request.binding)
+            guard claim.request.binding.definition.credential.environmentVariable != "TERM" else {
+                throw CredentialBrokerError.terminalCredentialVariable
+            }
+            terminal = try InteractiveTerminal(launcher: terminalLauncher, directory: terminalHandoffDirectory,
+                                               timeout: runner.attachmentTimeout) {
+                guard acceptingExecutions.withLock({ $0 }) else { throw CredentialBrokerError.terminalCancelled }
+            }
+        } else {
+            terminal = nil
+        }
         let home = try PrivateCommandHome()
         defer { home.remove() }
-        let (child, token) = try bindingsAndLaunch.withLock { _ in
+        let (child, token) = try bindingsAndLaunch.withLock {
             if let rule, try !store.permitsLaunch(rule, claim: claim) {
                 throw CredentialBrokerError.ruleRevoked
             }
-            return try start(claim.request, home: home.path, rule: rule)
+            return try start(claim.request, home: home.path, rule: rule, terminal: terminal)
         }
-        return child.capture(token: token, timeout: runner.timeout)
+        return child?.capture(token: token, timeout: claim.request.interactive ? runner.interactiveTimeout : runner.timeout) {
+            !acceptingExecutions.withLock { $0 }
+        }
     }
 
-    private func start(_ request: RequestSnapshot, home: String, rule: ApprovalRule?) throws -> (SpawnedCommand, String) {
+    private func start(_ request: RequestSnapshot, home: String, rule: ApprovalRule?,
+                       terminal: InteractiveTerminal?) throws -> (SpawnedCommand?, String) {
         try requireActive(request.binding)
         let definition = request.binding.definition
         let directory = try CheckedDirectory(request.directory)
@@ -289,19 +358,30 @@ public final class CredentialBroker: Sendable {
             throw CredentialBrokerError.credentialRequired
         }
         try Self.validateToken(token)
-        let child = try SpawnedCommand.launch(
-            executable: executable,
-            argumentZero: request.startedAs ?? executable.path,
-            arguments: request.arguments,
-            directory: directory,
-            environment: runner.environment(
-                variable: variable, token: token, home: home, bindingDirectory: definition.primaryExecutable.directory
-            ),
-            validateExpiry: { if let rule { try store.checkGrantExpiry(rule) } }
-        ) {
-            try requireActive(request.binding)
+        do {
+            let child = try SpawnedCommand.launch(
+                executable: executable,
+                argumentZero: request.startedAs ?? executable.path,
+                arguments: request.arguments,
+                directory: directory,
+                environment: runner.environment(
+                    variable: variable, token: token, home: home, bindingDirectory: definition.primaryExecutable.directory,
+                    terminalType: terminal?.terminalType
+                ), terminal: terminal,
+                validateExpiry: { if let rule { try store.checkGrantExpiry(rule) } },
+                shouldStop: { !acceptingExecutions.withLock { $0 } }
+            ) {
+                try requireActive(request.binding)
+                if let terminal {
+                    guard acceptingExecutions.withLock({ $0 }), terminal.connection.pollRelayEvent() == .idle else {
+                        throw CredentialBrokerError.terminalCancelled
+                    }
+                }
+            }
+            return (child, token)
+        } catch CredentialBrokerError.executableChanged where request.origin.isAgentChosen {
+            throw CredentialBrokerError.agentChosenExecutableChanged
         }
-        return (child, token)
     }
 
     private static func verified(_ pin: PinnedExecutable, or failure: CredentialBrokerError) throws -> CheckedExecutable {
@@ -333,9 +413,11 @@ public final class CredentialBroker: Sendable {
         }
     }
 
-    private func onExecutionQueue<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+    private func onExecutionQueue<T: Sendable>(interactive: Bool = false,
+                                               _ operation: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            executionQueue.async { continuation.resume(with: Result(catching: operation)) }
+            let queue = interactive ? interactiveQueue : executionQueue
+            queue.async { continuation.resume(with: Result(catching: operation)) }
         }
     }
 

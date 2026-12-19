@@ -34,6 +34,8 @@ A submission is the following object. `codexThreadId` and `codexEnvironment` are
 
 A paired Codex helper also sends an optional `sessionKey` on local IPC submissions. It requires a `codexThreadId`. The app derives a fingerprint, and stores only that fingerprint with the request. The MCP tool schema has no key or thread argument. Rule creation and revocation are local review actions. A fresh match can return `approved` immediately. An identical receipt retry returns the existing state without scheduling execution again.
 
+Send the optional Boolean `interactive: true` for an execution that needs the reviewer's terminal input. It requires manual approval, regardless of matching rules. Omission and `false` select ordinary execution and are equivalent for receipt retries. Interactive submissions reject `grantMode` and `grantHandle`. The selected execution mode is part of the durable reviewed snapshot and exact receipt match.
+
 To request a temporary grant, send `grantMode` (e.g. `until-success` or `5m`) and an independently generated `grantHandle` (64 lowercase hexadecimal characters). Keep both the handle and receipt to replay this submission. After the reviewer grants access, send only the handle with the same command scope and a fresh receipt for each additional execution. The store persists the handle digest. A busy, expired, or out-of-scope handle yields `invalidRequest`. [Grant examples and recovery](agents.md#temporary-grants)
 
 Generate and retain the receipt before the first attempt with `RequestReceipt.generate()`. It is a bearer token with 256 random bits. The store persists its SHA-256 verifier, not the token. On retry, send the same receipt and all the same submission fields. An exact match returns the existing request and its current status, even after the active binding changes or is retired, or the directory disappears. Reusing the receipt with different fields returns `receiptConflict`. Naming the binding and letting the command select it are different submissions. Arguments and paths are compared byte for byte as UTF-8. Changing them, the reason or the origin requires a new receipt and a new review.
@@ -50,7 +52,7 @@ Result lookup accepts the receipt only. A UUID is a display identifier, not a cr
 
 ## Responses
 
-For discovery, send `{"version":1,"method":"list_bindings"}`. The response contains a `catalog` object with up to 16 active bindings sorted by ID. Each entry has `binding`, `command` (the executable basename), `attachedCommands` (the basenames of attached executables) and `description`. Pass an optional `cursor` containing the preceding page’s `nextCursor` to continue. Changes to descriptions take effect immediately and preserve the credential revision. Discovery requires an app that supports this method. Opening an existing database migrates it to schema 7, which adds temporary grants and their request verifiers to the approval rule store. Earlier app versions reject this schema.
+For discovery, send `{"version":1,"method":"list_bindings"}`. The response contains a `catalog` object with up to 16 active bindings sorted by ID. Each entry has `binding`, `command` (the executable basename), `attachedCommands` (the basenames of attached executables) and `description`. Pass an optional `cursor` containing the preceding page’s `nextCursor` to continue. Changes to descriptions take effect immediately and preserve the credential revision. Discovery requires an app that supports this method. Opening an existing database migrates it to schema 8. Earlier app versions reject this schema, protecting interactive approvals from older execution behavior.
 
 Successful submit and result responses share this shape.
 
@@ -82,7 +84,7 @@ States are `pending`, `approved`, `running`, `succeeded`, `failed`, `denied` and
 }
 ```
 
-Other termination values use `{"signaled":{"signal":15}}`, `{"timedOut":{}}` or `{"notStarted":{"message":"..."}}`. The core bounds stdout and stderr separately to 16 KiB, and the runner is responsible for redacting them before storage. Responses omit the receipt, submission inputs, binding configuration, score and Codex origin.
+Other termination values use `{"signaled":{"signal":15}}`, `{"timedOut":{}}` or `{"notStarted":{"message":"..."}}`. The core bounds ordinary stdout and stderr separately to 16 KiB, and the runner is responsible for redacting them before storage. Interactive execution results include `"outputCaptured": false`, empty stdout and stderr and false truncation flags. The core removes any stream content before storing an interactive result. Responses omit the receipt, submission inputs, binding configuration, score and Codex origin.
 
 Errors use `{"version":1,"error":{"code":"requestNotFound","message":"No request matches this receipt."}}`. Codes are `malformedRequest`, `unsupportedVersion`, `invalidRequest`, `unknownBinding`, `ambiguousBinding`, `receiptConflict`, `requestNotFound` and `internalError`.
 

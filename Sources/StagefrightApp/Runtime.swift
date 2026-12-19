@@ -16,7 +16,8 @@ final class StagefrightRuntime: Sendable {
 
     init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        codexQueue: CodexQueue? = nil
+        codexQueue: CodexQueue? = nil,
+        terminalLauncher: TerminalLauncher? = nil
     ) throws {
         let paths = try StagefrightPaths.configured(environment: environment)
         let isIsolatedQA = environment["STAGEFRIGHT_QA"] != nil
@@ -44,13 +45,14 @@ final class StagefrightRuntime: Sendable {
         #if DEBUG
         if isIsolatedQA {
             broker = try CredentialBroker(
-                store: store, isolatedKeychainAt: paths.directory.appendingPathComponent("qa.keychain-db")
+                store: store, isolatedKeychainAt: paths.directory.appendingPathComponent("qa.keychain-db"),
+                terminalLauncher: terminalLauncher
             )
         } else {
-            broker = CredentialBroker(store: store)
+            broker = CredentialBroker(store: store, terminalLauncher: terminalLauncher)
         }
         #else
-        broker = CredentialBroker(store: store)
+        broker = CredentialBroker(store: store, terminalLauncher: terminalLauncher)
         #endif
         let service = RequestService(
             store: store, onAutoApproval: broker.scheduleApproved, inspectExecutable: CredentialBroker.inspectExecutable,

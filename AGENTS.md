@@ -40,6 +40,10 @@ server. Users and setup: `README.md`.
 - `StagefrightAppTests` import the executable target. The workbench builds the same target with `-DSTAGEFRIGHT_WORKBENCH` in `.build/design-workbench`, so keep `@main` conditional.
 - The release workflow commits `appcast.xml` to main after each release; pull before the next one. `CHANGELOG.md` is written by `curtains`; never edit it by hand.
 
+## Interactive commands
+
+Use a shared interactive execution path for every command Stagefright can launch, regardless of executable, subcommand, or provider. The approved command owns its prompts and input handling. Use examples such as `gh secret set` to validate the same workflow through Stagefright's normal approval and credential handling.
+
 ## Docs
 
 - `docs/overview.md`: map of the docs.

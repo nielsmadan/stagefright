@@ -223,6 +223,11 @@ private struct RequestRow: View {
                             .foregroundStyle(.orange)
                             .help("Runs a program that is not attached to this binding")
                     }
+                    if record.request.interactive {
+                        Image(systemName: "keyboard")
+                            .help("Requires interaction in your terminal")
+                            .accessibilityLabel("Interactive command")
+                    }
                 }
                 CommandSummary(request: record.request)
                 Text(ReviewText.narrative(record.request.reason))
@@ -306,6 +311,10 @@ private struct RequestDetail: View {
             VStack(alignment: .leading, spacing: 9) {
                 ExactValue(label: "Binding", value: "\(binding.id) · revision \(request.binding.revision)")
                 ExactValue(label: "Credential variable", value: binding.credential.environmentVariable)
+                if request.interactive {
+                    Label("Requires interaction in your terminal", systemImage: "keyboard")
+                        .font(.callout.weight(.medium))
+                }
                 if request.origin.isAgentChosen {
                     UnattachedWarning(variable: binding.credential.environmentVariable)
                 }
@@ -402,8 +411,10 @@ private struct RequestDetail: View {
 
     private var ruleActions: some View {
         HStack(spacing: 8) {
-            Button("Auto-approve similar requests…") { model.prepareRule(presentation) }
-                .disabled(!model.canApprove(presentation))
+            if !request.interactive {
+                Button("Auto-approve similar requests…") { model.prepareRule(presentation) }
+                    .disabled(!model.canApprove(presentation))
+            }
             if model.scoring?.offersSecondOpinion == true {
                 actionButton("Get Second Opinion", action: .score, disabled: record.score.isPending)
             }
@@ -413,13 +424,23 @@ private struct RequestDetail: View {
     private var decisions: some View {
         HStack(spacing: 8) {
             actionButton("Deny…", action: .deny)
-            actionButton(request.grantMode == nil ? "Approve & Run" : "Approve once", action: .approve)
+            actionButton(approvalTitle, action: .approve)
                 .buttonStyle(.borderedProminent)
         }
     }
 
+    private var approvalTitle: String {
+        if request.interactive { return "Approve & Open Terminal" }
+        return request.grantMode == nil ? "Approve & Run" : "Approve once"
+    }
+
     private var actions: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if request.interactive, model.interactiveCommandActive {
+                Text("Finish the active terminal session before approving another interactive command.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             if let mode = request.grantMode {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Requested grant · " + mode.label).font(.headline)
@@ -455,7 +476,9 @@ private struct RequestDetail: View {
                 Text("Preview only. Review actions and command execution are disabled.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if model.bindingProblem(for: request) == nil, !model.selection.isEndVisible {
-                Text("Scroll through the exact command to approve it or create a rule.")
+                Text(request.interactive
+                    ? "Scroll through the exact command to approve it."
+                    : "Scroll through the exact command to approve it or create a rule.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -648,8 +671,13 @@ private struct ResultSheet: View {
                     switch record.completion {
                     case .execution(let result):
                         Text(result.termination.reviewDescription).font(.headline)
-                        output("Standard output", value: result.stdout, truncated: result.stdoutTruncated)
-                        output("Standard error", value: result.stderr, truncated: result.stderrTruncated)
+                        if record.request.interactive {
+                            Text("Terminal input and output are kept in the terminal session.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            output("Standard output", value: result.stdout, truncated: result.stdoutTruncated)
+                            output("Standard error", value: result.stderr, truncated: result.stderrTruncated)
+                        }
                     case .denied(let reason):
                         Text(reason.map(ReviewText.narrative) ?? "No denial reason was provided.")
                     case .outcomeUnknown:

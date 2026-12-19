@@ -108,6 +108,8 @@ struct CheckedExecutable {
     }
 
     var pinned: PinnedExecutable { PinnedExecutable(path: path, sha256: sha256) }
+    var byteCount: off_t { fingerprint.size }
+    var launchFingerprint: String { fingerprint.launchValue }
 
     func verifyPath() throws {
         var metadata = stat()
@@ -140,6 +142,10 @@ struct CheckedExecutable {
         let modifiedNanoseconds: Int
         let changedSeconds: Int
         let changedNanoseconds: Int
+
+        var launchValue: String {
+            "\(device):\(inode):\(mode):\(size):\(modifiedSeconds):\(modifiedNanoseconds):\(changedSeconds):\(changedNanoseconds)"
+        }
 
         init(_ value: stat) {
             self.device = value.st_dev

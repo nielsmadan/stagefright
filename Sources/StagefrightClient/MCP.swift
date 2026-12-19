@@ -6,6 +6,9 @@ import StagefrightCore
 struct MCPServer {
     static let maximumLineBytes = 256 * 1024
     private static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    private static let submitArgumentKeys: Set<String> = [
+        "binding", "command", "arguments", "directory", "reason", "receipt", "requestGrant", "grantHandle", "grantKey", "interactive",
+    ]
 
     let client: Client
     let environment: [String: String]
@@ -149,10 +152,11 @@ struct MCPServer {
             }
             reply = client.listBindings(after: arguments["cursor"] as? String)
         case "submit":
-            guard only(
-                      supplied,
-                      keys: ["binding", "command", "arguments", "directory", "reason", "receipt", "requestGrant", "grantHandle", "grantKey"]
-                  ),
+            let interactive = arguments["interactive"] as? NSNumber
+            guard arguments["interactive"] == nil || interactive.map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true else {
+                return rpcError(-32602, "Interactive must be a Boolean.", id: id)
+            }
+            guard only(supplied, keys: Self.submitArgumentKeys),
                   arguments["binding"] == nil || arguments["binding"] is String,
                   arguments["command"] == nil || arguments["command"] is String,
                   arguments["binding"] != nil || arguments["command"] != nil,
@@ -187,7 +191,7 @@ struct MCPServer {
                     CodexRoutingEnvironment.configured(
                         environment: environment, accountHome: FileManager.default.homeDirectoryForCurrentUser.path
                     )
-                }
+                }, interactive: interactive?.boolValue ?? false
             )
         case "result":
             guard only(supplied, keys: ["receipt"]), let receipt = arguments["receipt"] as? String else {
@@ -234,6 +238,10 @@ struct MCPServer {
                     ],
                     "directory": ["type": "string", "pattern": "^/", "description": "Absolute working directory."],
                     "reason": ["type": "string", "minLength": 1],
+                    "interactive": [
+                        "type": "boolean",
+                        "description": "Run with a local terminal for the reviewer’s input. Requires one-time human approval and returns the command outcome without its terminal transcript. Omit requestGrant, grantHandle and grantKey when true.",
+                    ],
                     "requestGrant": [
                         "type": "string",
                         "description": "Ask the reviewer to authorize this exact command until-success or for a duration such as 5m or 6h. Keep the returned grantHandle private.",

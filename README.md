@@ -32,6 +32,8 @@ To allow repeated commands, choose **Auto-approve similar requests…** in the f
 
 Agents can also request **Until success** for a release retry or a timed grant such as **1h** for monitoring. Choose **Grant & Run** to allow repeat attempts of that exact command, or **Approve once** for a single execution. [CLI and MCP examples](docs/agents.md#temporary-grants)
 
+Any command that needs your keyboard input can request `--interactive` (MCP `interactive: true`). Choose **Approve & Open Terminal** to answer the program’s prompts in your default macOS terminal. You can enter a GitHub secret value there, for example. The agent receives the execution status through its receipt. [Interactive commands](docs/agents.md#interactive-commands)
+
 The counter shows the number of pending requests. Press **Control–Shift–Command–R** to open the review window. Use **Command–Up/Down** to select a request, **Command–Return** to approve, or **Command–D** to edit a denial. Retrieve the outcome with `"$sf" result "$receipt"`.
 
 For agent sessions, open **Settings → Agents** to preview and install the MCP registration using Flyrail. Codex CLI 0.174.0 can receive a completion notice in the originating thread. Other stdio hosts can use the receipt to retrieve the same result. [Agent setup and delivery](docs/agents.md)
@@ -40,7 +42,7 @@ In **Settings → Scoring**, configure Camlock's decision model for automatic as
 
 ## Execution and recovery
 
-The GUI, CLI, and MCP server communicate over a private Unix socket on one Mac. The app persists requests, receipt verifiers, and outcomes in SQLite. Unclaimed approvals return to the inbox on restart. Interrupted execution claims have an unknown outcome and are never replayed. Each command gets a fresh private home. The executable, its scripts, and its descendants can read the credential. Captured output is bounded and literal copies of the token are redacted. [Credential and process boundaries](docs/execution.md) · [Local protocol](docs/ipc.md)
+The GUI, CLI, and MCP server communicate over a private Unix socket on one Mac. The app persists requests, receipt verifiers, and outcomes in SQLite. Unclaimed approvals return to the inbox on restart. Interrupted execution claims have an unknown outcome and are never replayed. Each command gets a fresh private home. The executable, its scripts, and its descendants can read the credential. Ordinary command output is bounded and literal copies of the token are redacted. Interactive transcripts stay in the terminal session. [Credential and process boundaries](docs/execution.md) · [Local protocol](docs/ipc.md)
 
 ## Verify
 

@@ -78,7 +78,14 @@ final class StagefrightDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
         installStatusItem()
         updates.start()
         do {
-            let runtime = try StagefrightRuntime()
+            let terminalLauncher = AppResources.helperURL().flatMap { helper in
+                do { return try DefaultTerminal.launcher(helperURL: helper) }
+                catch {
+                    logger.error("Could not verify the bundled terminal helper.")
+                    return nil
+                }
+            }
+            let runtime = try StagefrightRuntime(terminalLauncher: terminalLauncher)
             model.connect(runtime)
             changes = Task { [weak self] in
                 for await change in runtime.changes {

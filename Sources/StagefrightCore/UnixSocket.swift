@@ -41,18 +41,8 @@ public struct UnixSocketClient: Sendable {
         let payload = try JSONEncoder().encode(request)
         try checkSize(payload.count, maximum: StagefrightLimits.requestFrameBytes)
         let deadline = try SocketDeadline(timeout: timeout)
-        let address = try UnixSocketAddress(socketURL)
-        try PrivateFiles.verifyDirectory(socketURL.deletingLastPathComponent())
-        var attributes = stat()
-        guard lstat(address.path, &attributes) == 0 else {
-            throw SocketTransportError.systemCall("lstat", errno)
-        }
-        try PrivateFiles.verify(attributes, path: address.path, type: S_IFSOCK)
-
-        let descriptor = try openSocket()
+        let descriptor = try connectVerifiedSocket(socketURL, deadline: deadline)
         defer { close(descriptor) }
-        try connectSocket(descriptor, address: address, deadline: deadline)
-        try verifyPeer(descriptor)
         try writeFrame(payload, to: descriptor, deadline: deadline)
         let response = try readFrame(from: descriptor, maximum: StagefrightLimits.responseFrameBytes, deadline: deadline)
         do {
@@ -167,7 +157,7 @@ private func serve(
     try writeFrame(encoded, to: descriptor, deadline: deadline)
 }
 
-private struct Listener: Sendable {
+struct Listener: Sendable {
     let descriptor: Int32
     let lock: Int32
     let path: String
@@ -288,7 +278,7 @@ private func openSocket() throws -> Int32 {
     }
 }
 
-private func configureSocket(_ descriptor: Int32) throws {
+func configureSocket(_ descriptor: Int32) throws {
     guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) >= 0 else {
         throw SocketTransportError.systemCall("fcntl", errno)
     }
@@ -315,7 +305,26 @@ private func connectSocket(_ descriptor: Int32, address: UnixSocketAddress, dead
     guard status == 0 else { throw SocketTransportError.systemCall("connect", status) }
 }
 
-private func verifyPeer(_ descriptor: Int32) throws {
+func connectVerifiedSocket(_ url: URL, deadline: SocketDeadline) throws -> Int32 {
+    let address = try UnixSocketAddress(url)
+    try PrivateFiles.verifyDirectory(url.deletingLastPathComponent())
+    var attributes = stat()
+    guard lstat(address.path, &attributes) == 0 else {
+        throw SocketTransportError.systemCall("lstat", errno)
+    }
+    try PrivateFiles.verify(attributes, path: address.path, type: S_IFSOCK)
+    let descriptor = try openSocket()
+    do {
+        try connectSocket(descriptor, address: address, deadline: deadline)
+        try verifyPeer(descriptor)
+        return descriptor
+    } catch {
+        close(descriptor)
+        throw error
+    }
+}
+
+func verifyPeer(_ descriptor: Int32) throws {
     var uid: uid_t = 0
     var gid: gid_t = 0
     guard getpeereid(descriptor, &uid, &gid) == 0 else {
@@ -324,7 +333,7 @@ private func verifyPeer(_ descriptor: Int32) throws {
     guard uid == geteuid() else { throw SocketTransportError.unauthorizedPeer }
 }
 
-private struct SocketDeadline {
+struct SocketDeadline {
     let end: UInt64
 
     init(timeout: TimeInterval) throws {
@@ -349,11 +358,11 @@ private struct SocketDeadline {
     }
 }
 
-private func checkSize(_ size: Int, maximum: Int) throws {
+func checkSize(_ size: Int, maximum: Int) throws {
     guard (1 ... maximum).contains(size) else { throw SocketTransportError.invalidFrameSize(size) }
 }
 
-private func readFrame(from descriptor: Int32, maximum: Int, deadline: SocketDeadline) throws -> Data {
+func readFrame(from descriptor: Int32, maximum: Int, deadline: SocketDeadline) throws -> Data {
     let header = try readBytes(4, from: descriptor, deadline: deadline)
     let size = header.reduce(0) { ($0 << 8) | Int($1) }
     try checkSize(size, maximum: maximum)
@@ -381,7 +390,7 @@ private func readBytes(_ count: Int, from descriptor: Int32, deadline: SocketDea
     return result
 }
 
-private func writeFrame(_ payload: Data, to descriptor: Int32, deadline: SocketDeadline) throws {
+func writeFrame(_ payload: Data, to descriptor: Int32, deadline: SocketDeadline) throws {
     var header = UInt32(payload.count).bigEndian
     try withUnsafeBytes(of: &header) { try writeBytes($0, to: descriptor, deadline: deadline) }
     try payload.withUnsafeBytes { try writeBytes($0, to: descriptor, deadline: deadline) }

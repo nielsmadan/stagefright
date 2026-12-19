@@ -5,14 +5,20 @@ import StagefrightCore
 struct RunnerConfiguration: Sendable {
     private static let localAdministratorGroup: gid_t = 80
     let timeout: Duration
+    let interactiveTimeout: Duration
+    let attachmentTimeout: Duration
     let fixtureEnvironment: [String: String]
 
-    init(timeout: Duration = .seconds(60), fixtureEnvironment: [String: String] = [:]) {
+    init(timeout: Duration = .seconds(60), interactiveTimeout: Duration = .seconds(900),
+         attachmentTimeout: Duration = .seconds(60), fixtureEnvironment: [String: String] = [:]) {
         self.timeout = timeout
+        self.interactiveTimeout = interactiveTimeout
+        self.attachmentTimeout = attachmentTimeout
         self.fixtureEnvironment = fixtureEnvironment
     }
 
-    func environment(variable: String, token: String, home: String, bindingDirectory: String) -> [String: String] {
+    func environment(variable: String, token: String, home: String, bindingDirectory: String,
+                     terminalType: String? = nil) -> [String: String] {
         let standard = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"]
         let extra = standard.contains(bindingDirectory) || bindingDirectory.contains(":") ? [] : [bindingDirectory]
         let directories = standard + extra
@@ -21,6 +27,7 @@ struct RunnerConfiguration: Sendable {
             "LANG": "en_US.UTF-8",
             "HOME": home,
         ]
+        if let terminalType { values["TERM"] = terminalType }
         values.merge(fixtureEnvironment, uniquingKeysWith: { baseline, _ in baseline })
         values[variable] = token
         return values
@@ -37,9 +44,13 @@ struct RunnerConfiguration: Sendable {
 }
 
 struct SpawnedCommand {
+    private enum Streams {
+        case pipes(OwnedDescriptor, OwnedDescriptor)
+        case terminal(TerminalConnection, OwnedDescriptor)
+    }
+
     private let pid: pid_t
-    private let stdout: OwnedDescriptor
-    private let stderr: OwnedDescriptor
+    private let streams: Streams
 
     static func launch(
         executable: CheckedExecutable,
@@ -47,22 +58,79 @@ struct SpawnedCommand {
         arguments: [String],
         directory: CheckedDirectory,
         environment: [String: String],
+        terminal: InteractiveTerminal? = nil,
         validateExpiry: () throws -> Void = {},
+        shouldStop: () -> Bool = { false },
         validateBinding: () throws -> Void
-    ) throws -> Self {
+    ) throws -> Self? {
+        let commandArguments = [argumentZero] + arguments
+        if let terminal {
+            let status = try CapturePipe()
+            let reportFD = fcntl(status.writer.fd, F_DUPFD_CLOEXEC, 4)
+            guard reportFD >= 0 else { throw CredentialBrokerError.launch(errno) }
+            let report = OwnedDescriptor(reportFD)
+            defer {
+                status.writer.close()
+                report.close()
+                terminal.device.close()
+            }
+            let pid = try spawn(
+                executable: executable, arguments: commandArguments, directory: directory,
+                environment: environment, terminal: terminal, validateExpiry: validateExpiry, validateBinding: validateBinding
+            ) { actions in
+                for descriptor in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
+                    try checkLaunch(posix_spawn_file_actions_adddup2(&actions, terminal.device.fd, descriptor))
+                }
+                try checkLaunch(posix_spawn_file_actions_adddup2(&actions, report.fd, 3))
+            }
+            status.writer.close()
+            report.close()
+            terminal.device.close()
+            switch launchReport(status.reader, shouldStop: { shouldStop() || terminal.connection.peerDisconnected }) {
+            case .rejected(let error):
+                reapInBackground(pid)
+                if error == ESTALE { throw CredentialBrokerError.executableChanged }
+                throw CredentialBrokerError.launch(error)
+            case .unknown:
+                killTerminal(pid: pid, controller: terminal.controller)
+                reapInBackground(pid)
+                return nil
+            case .started:
+                return Self(pid: pid, streams: .terminal(terminal.connection, terminal.controller))
+            }
+        }
         let output = try CapturePipe()
         let error = try CapturePipe()
         defer {
             output.writer.close()
             error.writer.close()
         }
+        let pid = try spawn(
+            executable: executable, arguments: commandArguments, directory: directory,
+            environment: environment, terminal: nil, validateExpiry: validateExpiry, validateBinding: validateBinding
+        ) { actions in
+            try checkLaunch(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
+            try checkLaunch(posix_spawn_file_actions_adddup2(&actions, output.writer.fd, STDOUT_FILENO))
+            try checkLaunch(posix_spawn_file_actions_adddup2(&actions, error.writer.fd, STDERR_FILENO))
+        }
+        return Self(pid: pid, streams: .pipes(output.reader, error.reader))
+    }
+
+    private static func spawn(
+        executable: CheckedExecutable,
+        arguments: [String],
+        directory: CheckedDirectory,
+        environment: [String: String],
+        terminal: InteractiveTerminal?,
+        validateExpiry: () throws -> Void,
+        validateBinding: () throws -> Void,
+        configureIO: (inout posix_spawn_file_actions_t?) throws -> Void
+    ) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         try checkLaunch(posix_spawn_file_actions_init(&actions))
         defer { posix_spawn_file_actions_destroy(&actions) }
-        try checkLaunch(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
-        try checkLaunch(posix_spawn_file_actions_adddup2(&actions, output.writer.fd, STDOUT_FILENO))
-        try checkLaunch(posix_spawn_file_actions_adddup2(&actions, error.writer.fd, STDERR_FILENO))
         try setDirectory(&actions, directory.descriptor.fd)
+        try configureIO(&actions)
 
         var attributes: posix_spawnattr_t?
         try checkLaunch(posix_spawnattr_init(&attributes))
@@ -77,23 +145,42 @@ struct SpawnedCommand {
         ))
 
         var pid: pid_t = 0
-        try withCStringArray([argumentZero] + arguments) { argv in
+        let launchPath = terminal?.helper.path ?? executable.path
+        let helperArguments = terminal.map { [
+            $0.helper.path,
+            "--internal-terminal-exec",
+            executable.path,
+            executable.launchFingerprint,
+        ] } ?? []
+        try withCStringArray(helperArguments + arguments) { argv in
             try withCStringArray(environment.map { "\($0.key)=\($0.value)" }) { envp in
                 try validateBinding()
                 try directory.verifyPath()
                 try executable.verifyPath()
+                if let terminal {
+                    do { try terminal.helper.verifyPath() }
+                    catch { throw CredentialBrokerError.terminalHelperChanged }
+                }
                 try validateExpiry()
-                let result = withExtendedLifetime((directory, executable)) {
-                    posix_spawn(&pid, executable.path, &actions, &attributes, argv, envp)
+                let result = withExtendedLifetime((directory, executable, terminal)) {
+                    posix_spawn(&pid, launchPath, &actions, &attributes, argv, envp)
                 }
                 try checkLaunch(result)
             }
         }
-        return Self(pid: pid, stdout: output.reader, stderr: error.reader)
+        return pid
     }
 
-    func capture(token: String, timeout: Duration) -> ExecutionResult? {
-        let readers = [stdout, stderr]
+    func capture(token: String, timeout: Duration, shouldStop: () -> Bool = { false }) -> ExecutionResult? {
+        switch streams {
+        case .terminal(let connection, let controller):
+            waitForTerminal(connection, controller: controller, timeout: timeout, shouldStop: shouldStop)
+        case .pipes(let stdout, let stderr):
+            capturePipes([stdout, stderr], token: token, timeout: timeout)
+        }
+    }
+
+    private func capturePipes(_ readers: [OwnedDescriptor], token: String, timeout: Duration) -> ExecutionResult? {
         var output = readers.map { _ in OutputCapture(token: token) }
         var reachedEOF = readers.map { _ in false }
         var pollSet = readers.map { pollfd(fd: $0.fd, events: Int16(POLLIN), revents: 0) }
@@ -107,11 +194,7 @@ struct SpawnedCommand {
                 var status: Int32 = 0
                 let result = waitpid(pid, &status, WNOHANG)
                 if result == pid {
-                    let signal = status & 0x7F
-                    let termination: ExecutionTermination = signal == 0
-                        ? .exited(status: (status >> 8) & 0xFF)
-                        : .signaled(signal: signal)
-                    return Self.result(termination, output: output, reachedEOF: reachedEOF)
+                    return Self.result(termination(status), output: output, reachedEOF: reachedEOF)
                 }
                 if result < 0, errno != EINTR { return nil }
             }
@@ -148,6 +231,87 @@ struct SpawnedCommand {
         }
     }
 
+    private enum LaunchReport {
+        case started, rejected(Int32), unknown
+    }
+
+    private static func launchReport(_ descriptor: OwnedDescriptor, shouldStop: () -> Bool) -> LaunchReport {
+        defer { descriptor.close() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        var event = pollfd(fd: descriptor.fd, events: Int16(POLLIN), revents: 0)
+        var status: Int32 = 0
+        var initialized = false
+        while ContinuousClock.now < deadline, !shouldStop() {
+            let ready = poll(&event, 1, 50)
+            if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+            guard ready > 0 else { return .unknown }
+            let count = read(descriptor.fd, &status, MemoryLayout<Int32>.size)
+            if count == 0 { return initialized ? .started : .unknown }
+            if count == MemoryLayout<Int32>.size {
+                if status == 0, !initialized {
+                    initialized = true
+                    continue
+                }
+                return status > 0 ? .rejected(status) : .unknown
+            }
+            if count < 0, errno == EINTR || errno == EAGAIN { continue }
+            return .unknown
+        }
+        return .unknown
+    }
+
+    private func waitForTerminal(_ connection: TerminalConnection, controller: OwnedDescriptor, timeout: Duration,
+                                 shouldStop: () -> Bool) -> ExecutionResult? {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        var relayFinished = false
+        while true {
+            if !relayFinished {
+                switch connection.pollRelayEvent(waitMilliseconds: 50) {
+                case .idle: break
+                case .finished: relayFinished = true
+                case .ready, .disconnected: return stopTerminal(controller)
+                }
+            } else {
+                _ = poll(nil, 0, 50)
+            }
+            if relayFinished {
+                var status: Int32 = 0
+                let result = waitpid(pid, &status, WNOHANG)
+                if result == pid { return ExecutionResult(termination: termination(status)) }
+                if result < 0, errno != EINTR { return nil }
+            }
+            if shouldStop() { return stopTerminal(controller) }
+            if ContinuousClock.now >= deadline {
+                Self.killTerminal(pid: pid, controller: controller)
+                reapInBackground(pid)
+                return ExecutionResult(termination: .timedOut)
+            }
+        }
+    }
+
+    private static func killTerminal(pid: pid_t, controller: OwnedDescriptor) {
+        let foreground = tcgetpgrp(controller.fd)
+        if foreground > 0, foreground != pid, tcgetsid(controller.fd) == pid {
+            kill(-foreground, SIGKILL)
+        }
+        kill(-pid, SIGKILL)
+        controller.close()
+    }
+
+    private func stopTerminal(_ controller: OwnedDescriptor) -> ExecutionResult? {
+        Self.killTerminal(pid: pid, controller: controller)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while ContinuousClock.now < deadline {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid { return ExecutionResult(termination: termination(status)) }
+            if result < 0, errno != EINTR { return nil }
+            _ = poll(nil, 0, 50)
+        }
+        reapInBackground(pid)
+        return nil
+    }
+
     private static func result(
         _ termination: ExecutionTermination,
         output: [OutputCapture],
@@ -162,6 +326,11 @@ struct SpawnedCommand {
             stdoutTruncated: stdout.truncated, stderrTruncated: stderr.truncated
         )
     }
+}
+
+private func termination(_ status: Int32) -> ExecutionTermination {
+    let signal = status & 0x7F
+    return signal == 0 ? .exited(status: (status >> 8) & 0xFF) : .signaled(signal: signal)
 }
 
 private struct CapturePipe {

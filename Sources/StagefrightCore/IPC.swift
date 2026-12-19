@@ -14,7 +14,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
         case "submit":
             try checkFields(fields, allowed: ["version", "method", "binding", "command", "arguments", "directory",
                                               "reason", "receipt", "codexThreadId", "codexEnvironment", "sessionKey", "grantMode",
-                                              "grantHandle"])
+                                              "grantHandle",
+                                              "interactive"])
             if fields.contains("codexEnvironment"), try !fields.decodeNil(forKey: "codexEnvironment") {
                 let context = try fields.nestedContainer(keyedBy: IPCKey.self, forKey: "codexEnvironment")
                 try checkFields(context, allowed: ["home", "codexHome"])
@@ -48,6 +49,7 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             try fields.encodeIfPresent(request.grantHandle, forKey: "grantHandle")
             try fields.encodeIfPresent(request.sessionKey, forKey: "sessionKey")
             try fields.encodeIfPresent(request.codexEnvironment, forKey: "codexEnvironment")
+            if request.interactive == true { try fields.encode(true, forKey: "interactive") }
         case .listBindings(let cursor):
             try fields.encode("list_bindings", forKey: "method")
             try fields.encodeIfPresent(cursor, forKey: "cursor")

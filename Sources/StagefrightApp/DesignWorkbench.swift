@@ -8,6 +8,7 @@ import UserNotifications
 private enum SceneID: String, CaseIterable, Decodable {
     case selected = "inbox.selected", long = "inbox.long", assessing = "inbox.assessing"
     case grant = "inbox.grant"
+    case interactive = "inbox.interactive", interactiveResult = "inbox.interactive-result"
     case retired = "inbox.retired", result = "inbox.result"
     case opening = "inbox.opening", empty = "inbox.empty", firstRun = "inbox.first-run", unavailable = "inbox.unavailable"
     case denial = "denial.draft", configured = "bindings.configured", noBindings = "bindings.empty"
@@ -172,14 +173,12 @@ private struct ScenarioView: View {
         self.navigate = navigate
         let delegate = StagefrightDelegate()
         delegate.shortcuts = ReviewShortcuts(store: FixtureShortcutStore()) {}
-        let hasQueue = [.selected, .grant, .long, .assessing, .denial, .retired, .result, .ruleEditor].contains(id)
-        let activity = id == .result ? WorkbenchFixtures.result : nil
-        let examples = hasQueue ? WorkbenchFixtures.requests(
-            long: id == .long,
-            assessing: id == .assessing,
-            denial: id == .denial,
-            grantMode: id == .grant ? .untilSuccess : nil
-        ) : []
+        let hasQueue = [.selected, .grant, .interactive, .long, .assessing, .denial, .retired, .result, .interactiveResult, .ruleEditor]
+            .contains(id)
+        let activity = id == .interactiveResult ? WorkbenchFixtures.interactiveResult : (id == .result ? WorkbenchFixtures.result : nil)
+        let examples = hasQueue ? WorkbenchFixtures.requests(long: id == .long, assessing: id == .assessing, denial: id == .denial,
+                                                             grantMode: id == .grant ? .untilSuccess : nil,
+                                                             interactive: id == .interactive || id == .interactiveResult) : []
         let bindings = [.firstRun, .noBindings].contains(id) ? [] : WorkbenchFixtures.bindings
         delegate.model.loadFixture(
             queue: examples.filter { $0.id != activity?.id },
@@ -197,7 +196,8 @@ private struct ScenarioView: View {
 
     @ViewBuilder var body: some View {
         switch id {
-        case .selected, .grant, .long, .assessing, .opening, .empty, .firstRun, .unavailable, .retired, .result:
+        case .selected, .grant, .interactive, .long, .assessing, .opening, .empty, .firstRun, .unavailable, .retired, .result,
+             .interactiveResult:
             ReviewWindow(
                 delegate: delegate,
                 showsStartupProgress: id == .opening,

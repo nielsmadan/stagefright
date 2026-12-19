@@ -13,6 +13,10 @@
         "title": "Until-success grant request"
       },
       {
+        "id": "inbox.interactive",
+        "title": "Interactive command request"
+      },
+      {
         "id": "inbox.long",
         "title": "Long command"
       },
@@ -27,6 +31,10 @@
       {
         "id": "inbox.result",
         "title": "Latest execution result"
+      },
+      {
+        "id": "inbox.interactive-result",
+        "title": "Interactive execution result"
       },
       {
         "id": "inbox.opening",
