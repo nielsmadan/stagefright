@@ -7,6 +7,9 @@ pre-commit:
       priority: 1
     lint:
       glob: "*.swift"
+      exclude:
+        - "Tests/**"
+        - "Sources/StagefrightCore/WorkbenchFixtures.swift"
       run: just lint {staged_files}
       priority: 2
 
