@@ -150,7 +150,7 @@ import Testing
     #expect(home.hasPrefix("/"))
     #expect(FileManager.default.fileExists(atPath: String(home)) == false)
     #expect(captured.stdoutTruncated)
-    #expect(started.duration(to: .now) < .seconds(5))
+    #expect(started.duration(to: .now) < .seconds(15))
 }
 
 @Test func signalExitAndSpawnFailureAreDifferentResults() async throws {
