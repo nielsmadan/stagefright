@@ -265,7 +265,8 @@ func normalShutdownFinishesTheRunningCommandBeforeAllowingRestart() async throws
     }
     try #require(FileManager.default.fileExists(atPath: started.path))
     let queuedExecution = Task { try await runtime.broker.approveAndExecute(queuedReview) }
-    while try fixture.result(queued.receipt).state != .approved, ContinuousClock.now < deadline {
+    let queuedDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while try fixture.result(queued.receipt).state != .approved, ContinuousClock.now < queuedDeadline {
         try await Task.sleep(for: .milliseconds(20))
     }
     try #require(try fixture.result(queued.receipt).state == .approved)
