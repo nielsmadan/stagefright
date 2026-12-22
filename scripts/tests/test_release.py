@@ -47,8 +47,11 @@ class PreparationTests(unittest.TestCase):
         content = (ROOT / "Packaging/Info.plist").read_text()
         with self.assertRaises(ValueError):
             prepare.prepare(content, "v1.2.3")
-        with self.assertRaises(ValueError):
-            prepare.prepare(content.replace("<string>1</string>", "<string>1.0</string>"), "1.2.3")
+        fractional, count = prepare.plist_string("CFBundleVersion").subn(
+            lambda match: match.group(1) + "1.0" + match.group(3), content)
+        self.assertEqual(count, 1)
+        with self.assertRaisesRegex(ValueError, "numeric CFBundleVersion"):
+            prepare.prepare(fractional, "1.2.3")
 
 
 class AppcastTests(unittest.TestCase):
