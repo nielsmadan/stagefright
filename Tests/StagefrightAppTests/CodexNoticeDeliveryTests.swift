@@ -150,7 +150,8 @@ func codexDeliveryDeadlineStopsTheQueueProcessAndRetainsTheResult() async throws
     #expect(try runtime.store.codexNoticeDelivery(for: submission.id) == .failed)
     let pidText = try String(contentsOf: home.appendingPathComponent("started-queue"), encoding: .utf8)
     let pid = try #require(pid_t(pidText.trimmingCharacters(in: .whitespacesAndNewlines)))
-    while kill(pid, 0) == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    let exitDeadline = ContinuousClock.now.advanced(by: .seconds(4))
+    while kill(pid, 0) == 0, ContinuousClock.now < exitDeadline { try await Task.sleep(for: .milliseconds(20)) }
     #expect(kill(pid, 0) == -1)
     await runtime.beginShutdown().value
     let reopened = try StagefrightRuntime(environment: environment, codexQueue: queue)

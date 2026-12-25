@@ -48,7 +48,7 @@ run: build
     @build/Stagefright.app/Contents/MacOS/StagefrightApp
 
 test:
-    @swift test
+    @swift test --no-parallel
     @python3 -B -m unittest discover -s scripts/tests
 
 # Format and lint checks, without building.
