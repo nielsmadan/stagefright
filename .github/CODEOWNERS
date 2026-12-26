@@ -8,6 +8,7 @@
 /scripts/prepare_release.py @nielsmadan
 /scripts/release.json @nielsmadan
 /scripts/render-homebrew-cask.py @nielsmadan
+/scripts/tests/ @nielsmadan
 /scripts/update_appcast.py @nielsmadan
 /Packaging/ @nielsmadan
 /homebrew/ @nielsmadan
