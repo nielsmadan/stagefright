@@ -13,7 +13,7 @@ let package = Package(
         .package(url: "https://github.com/nielsmadan/camlock", exact: "0.1.1"),
         .package(url: "https://github.com/nielsmadan/flyrail", exact: "0.2.1"),
         .package(url: "https://github.com/nielsmadan/ShortcutKit", exact: "0.9.0"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.8.1"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
         .systemLibrary(name: "CSQLite"),
