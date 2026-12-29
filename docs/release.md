@@ -1,8 +1,9 @@
 # Releasing Stagefright
 
 A release publishes a Developer ID signed and notarized `Stagefright.zip` and `Stagefright.dmg` as a
-GitHub release, updates the `stagefright` cask in `nielsmadan/homebrew-tap`, and adds the version to the
-Sparkle feed (`appcast.xml`) that installed apps check.
+GitHub release together with the Sparkle feed `appcast.xml`, and updates the `stagefright` cask in
+`nielsmadan/homebrew-tap`. Installed apps check the feed of the latest release
+(`releases/latest/download/appcast.xml`), so a release never writes to `main`.
 
 ## Cut a release
 
@@ -43,13 +44,13 @@ for the outcome. Never edit `CHANGELOG.md` or the version keys by hand.
   zip with Sparkle's `sign_update` (Sparkle 2.8.1 tools, checksum-pinned), writes the notes with
   `curtains ci notes`, and saves the zip, DMG, cask and notes as the `stagefright-release` artifact.
   Only this job holds the signing secrets.
-- `publish` revalidates the tag and publishes the artifact with `curtains ci publish`.
+- `publish` revalidates the tag, writes `appcast.xml` from the repository's empty feed plus this
+  version (dated by the release commit, so a rerun produces the same file), and publishes it with the
+  artifact through `curtains ci publish`.
 - `homebrew` copies the rendered cask into `Casks/stagefright.rb` in the tap. It leaves a newer
   published cask in place and commits only on change.
-- `appcast` adds the version to `appcast.xml` on `main` and commits it, unless the feed already lists
-  it. Pull that commit before the next release.
 
-A failed `publish`, `homebrew` or `appcast` job can be rerun; it reuses the signed build. Rerunning
+A failed `publish` or `homebrew` job can be rerun; it reuses the signed build. Rerunning
 `build` produces new signatures, which an already-published release refuses. Never replace a public
 tag. A manual run (**Run workflow**) builds, signs and notarizes without publishing, as a rehearsal.
 

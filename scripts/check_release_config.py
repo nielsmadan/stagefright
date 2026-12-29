@@ -5,7 +5,7 @@ import plistlib
 import re
 from pathlib import Path
 
-FEED_URL = "https://raw.githubusercontent.com/nielsmadan/stagefright/main/appcast.xml"
+FEED_URL = "https://github.com/nielsmadan/stagefright/releases/latest/download/appcast.xml"
 RELEASE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 

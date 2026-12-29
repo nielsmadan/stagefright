@@ -28,7 +28,7 @@ server. Users and setup: `README.md`.
 - `Sources/StagefrightBroker/`: Keychain credentials and the process runner; only the app links it.
 - `Sources/StagefrightClient/` and `Sources/stagefright/`: the helper CLI and MCP server.
 - `Sources/StagefrightApp/`: the SwiftUI/AppKit app: review window, settings, scoring, notifications, Sparkle updates (`Updates.swift`) and the design workbench.
-- `Packaging/Info.plist`: the app's Info.plist, including the version and Sparkle keys. `homebrew/stagefright.rb.in`: cask template. `appcast.xml`: the Sparkle feed.
+- `Packaging/Info.plist`: the app's Info.plist, including the version and Sparkle keys. `homebrew/stagefright.rb.in`: cask template. `appcast.xml`: the empty Sparkle feed each release adds its version to.
 - `scripts/`: packaging, dist checks, release preparation, cask rendering, appcast update and the curtains policy `release.json`.
 
 ## Gotchas
@@ -38,7 +38,7 @@ server. Users and setup: `README.md`.
 - Versions live in `Packaging/Info.plist`; the release stage sets `CFBundleShortVersionString` and bumps `CFBundleVersion`, which the appcast uses as `sparkle:version`. Do not edit them by hand.
 - Keychain access is tied to the signing identity of the app that created the item: ad hoc debug builds and the Developer ID release are different apps to Keychain.
 - `StagefrightAppTests` import the executable target. The workbench builds the same target with `-DSTAGEFRIGHT_WORKBENCH` in `.build/design-workbench`, so keep `@main` conditional.
-- The release workflow commits `appcast.xml` to main after each release; pull before the next one. `CHANGELOG.md` is written by `curtains`; never edit it by hand.
+- The release workflow publishes `appcast.xml` as a release asset; `SUFeedURL` points at the latest release's copy. `CHANGELOG.md` is written by `curtains`; never edit it by hand.
 
 ## Interactive commands
 

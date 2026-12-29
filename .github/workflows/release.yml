@@ -192,6 +192,20 @@ jobs:
           name: stagefright-release
           path: release
 
+      - name: Write the Sparkle appcast
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          ZIP_LENGTH: ${{ needs.build.outputs.zip-length }}
+          ED_SIGNATURE: ${{ needs.build.outputs.ed-signature }}
+          RELEASE_COMMIT: ${{ needs.build.outputs.release-commit }}
+        run: |
+          cp appcast.xml release/appcast.xml
+          PUB_DATE=$(TZ=UTC LC_ALL=C git show -s --format=%cd \
+            --date="format-local:%a, %d %b %Y %H:%M:%S +0000" "$RELEASE_COMMIT")
+          python3 scripts/update_appcast.py release/appcast.xml \
+            "$VERSION" "$BUILD" "$ZIP_LENGTH" "$ED_SIGNATURE" "$PUB_DATE"
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -201,7 +215,7 @@ jobs:
           curtains ci publish "$GITHUB_REF_NAME" "$RELEASE_COMMIT" \
             --notes release/release-notes.md \
             --title "Stagefright $VERSION" \
-            release/Stagefright.zip release/Stagefright.dmg
+            release/Stagefright.zip release/Stagefright.dmg release/appcast.xml
 
   homebrew:
     needs: [build, publish]
@@ -244,35 +258,4 @@ jobs:
             exit 0
           fi
           git commit -m "Update Stagefright to $VERSION"
-          git push origin HEAD:main
-
-  appcast:
-    needs: [build, publish]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: main
-
-      - name: Update Sparkle appcast
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-          BUILD: ${{ needs.build.outputs.build }}
-          ZIP_LENGTH: ${{ needs.build.outputs.zip-length }}
-          ED_SIGNATURE: ${{ needs.build.outputs.ed-signature }}
-        run: |
-          PUB_DATE=$(date -u "+%a, %d %b %Y %H:%M:%S +0000")
-          APPCAST_ACTION=$(python3 scripts/update_appcast.py appcast.xml \
-            "$VERSION" "$BUILD" "$ZIP_LENGTH" "$ED_SIGNATURE" "$PUB_DATE")
-          if [ "$APPCAST_ACTION" = "present" ]; then
-            echo "The appcast already lists $VERSION"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add appcast.xml
-          git commit -m "chore: update appcast for v${VERSION}"
           git push origin HEAD:main
