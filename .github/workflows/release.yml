@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   build:
+    environment: release
     runs-on: macos-26
     timeout-minutes: 90
     outputs:
@@ -218,6 +219,7 @@ jobs:
             release/Stagefright.zip release/Stagefright.dmg release/appcast.xml
 
   homebrew:
+    environment: release
     needs: [build, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
